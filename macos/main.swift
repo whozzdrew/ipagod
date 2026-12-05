@@ -152,7 +152,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
 
         var env = ProcessInfo.processInfo.environment
         env["PORT"] = "\(port)"
-        env["HOSTNAME"] = "127.0.0.1"
+        env["HOSTNAME"] = "0.0.0.0"
         env["NODE_ENV"] = "production"
         env["DATABASE_PATH"] = dbPath
         env["NEXT_PUBLIC_APP_URL"] = "http://127.0.0.1:\(port)"

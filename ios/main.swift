@@ -14,6 +14,7 @@ class ViewController: UIViewController, WKNavigationDelegate {
         view.backgroundColor = UIColor(red: 0.086, green: 0.086, blue: 0.094, alpha: 1.0)
 
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         webView = WKWebView(frame: .zero, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false

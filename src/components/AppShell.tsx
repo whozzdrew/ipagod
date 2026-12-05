@@ -19,6 +19,7 @@ import {
   Bell,
   Moon,
   Sun,
+  LogOut,
   Menu,
   X,
 } from "lucide-react";
@@ -127,6 +128,12 @@ export function AppShell({
     const next = !dark;
     setDark(next);
     document.documentElement.classList.toggle("dark", next);
+  }
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.push("/login");
+    router.refresh();
   }
 
   const totalNotifs = reminders
@@ -267,6 +274,13 @@ export function AppShell({
               className="p-1.5 rounded-[6px] text-[#6e6e73] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
             >
               {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              onClick={handleLogout}
+              title="Sign out"
+              className="p-1.5 rounded-[6px] text-[#6e6e73] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
