@@ -612,19 +612,17 @@ export function LeadsClient() {
 
             <div className="grid grid-cols-2 gap-3 text-[12px]">
               <div>
-                <label className="block font-medium text-[#6e6e73] mb-1">Full Name *</label>
+                <label className="block font-medium text-[#6e6e73] mb-1">Full Name</label>
                 <input
-                  required
                   value={form.full_name}
                   onChange={(e) => setForm({ ...form, full_name: e.target.value })}
                   className="mac-input w-full"
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#6e6e73] mb-1">Email *</label>
+                <label className="block font-medium text-[#6e6e73] mb-1">Email</label>
                 <input
                   type="email"
-                  required
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   className="mac-input w-full"

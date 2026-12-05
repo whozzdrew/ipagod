@@ -56,8 +56,8 @@ export async function GET(req: Request) {
 }
 
 const createLeadSchema = z.object({
-  full_name: z.string().min(2),
-  email: z.string().email(),
+  full_name: z.string().optional().default(""),
+  email: z.string().optional().default(""),
   phone: z.string().optional().default(""),
   company: z.string().optional().default(""),
   website: z.string().optional().default(""),
@@ -89,11 +89,13 @@ export async function POST(req: Request) {
 
   const d = parsed.data;
   const db = getDb();
+  const cleanEmail = d.email.trim().toLowerCase();
+  const cleanName = d.full_name.trim() || d.company.trim() || cleanEmail || "Untitled Lead";
 
-  if (!d.allowDuplicate) {
+  if (!d.allowDuplicate && cleanEmail) {
     const dup = db
       .prepare("SELECT id, full_name, email FROM leads WHERE lower(email) = lower(?)")
-      .get(d.email.trim()) as { id: string; full_name: string; email: string } | undefined;
+      .get(cleanEmail) as { id: string; full_name: string; email: string } | undefined;
     if (dup) {
       return NextResponse.json(
         {
@@ -121,8 +123,8 @@ export async function POST(req: Request) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
-    d.full_name.trim(),
-    d.email.trim().toLowerCase(),
+    cleanName,
+    cleanEmail,
     d.phone.trim() || null,
     d.company.trim() || null,
     d.website.trim() || null,
