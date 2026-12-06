@@ -380,11 +380,24 @@ export function LeadsClient() {
                         <p className="text-[13px] font-medium leading-snug">
                           {lead.full_name}
                         </p>
-                        {lead.is_converted > 0 && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
-                            Client
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {lead.is_converted > 0 && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
+                              Client
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteLead(lead.id);
+                            }}
+                            title="Delete lead"
+                            className="p-0.5 rounded text-[#86868b] hover:text-red-500"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
                       {lead.company && (
                         <p className="text-[12px] text-[#6e6e73] dark:text-[#98989d] mt-0.5">

@@ -83,3 +83,26 @@ export async function PATCH(req: Request) {
     );
   }
 }
+
+export async function DELETE(req: Request) {
+  const auth = await requireAuth(["Owner", "Administrator", "Sales"]);
+  if ("error" in auth) return auth.error;
+
+  const { searchParams } = new URL(req.url);
+  const id = searchParams.get("id");
+  if (!id) {
+    return NextResponse.json({ error: "id is required" }, { status: 400 });
+  }
+
+  try {
+    await setStripePaymentLinkActive(id, false).catch(() => {});
+    const db = getDb();
+    db.prepare("DELETE FROM payment_links WHERE id = ?").run(id);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Delete failed" },
+      { status: 400 }
+    );
+  }
+}

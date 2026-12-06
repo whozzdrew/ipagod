@@ -63,7 +63,7 @@ export function attachSessionCookie(res: NextResponse, userId: string) {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    secure: process.env.NODE_ENV === "production",
+    secure: process.env.FORCE_SECURE_COOKIE === "true",
     maxAge: SESSION_TTL_MS / 1000,
   });
 }

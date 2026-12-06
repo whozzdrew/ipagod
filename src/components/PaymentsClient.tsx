@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Plus, Copy, ExternalLink, CreditCard, X } from "lucide-react";
+import { Plus, Copy, ExternalLink, CreditCard, X, Trash2 } from "lucide-react";
 import { useToast } from "./ToastProvider";
 
 interface PaymentLinkRow {
@@ -111,6 +111,17 @@ export function PaymentsClient() {
     }
   }
 
+  async function deleteLink(id: string) {
+    if (!confirm("Delete this payment link permanently?")) return;
+    const res = await fetch(`/api/integrations/stripe/payment-links?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      toast("Payment link deleted");
+      loadAll();
+    }
+  }
+
   function copyUrl(url: string) {
     navigator.clipboard.writeText(url);
     toast("Payment page URL copied");
@@ -214,6 +225,13 @@ export function PaymentsClient() {
                   className="mac-btn-secondary h-7 text-[12px] text-[#6e6e73]"
                 >
                   {l.is_active ? "Deactivate" : "Reactivate"}
+                </button>
+                <button
+                  onClick={() => deleteLink(l.id)}
+                  className="mac-btn-secondary h-7 px-2 text-[12px] text-red-500"
+                  title="Delete payment link"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
