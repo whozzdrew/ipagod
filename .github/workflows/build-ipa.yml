@@ -20,7 +20,7 @@ jobs:
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p build/Payload/AtelierAgencyOS.app
 
-          swiftc -O \
+          swiftc -O -parse-as-library \
             -sdk "$SDK_PATH" \
             -target arm64-apple-ios16.0 \
             -framework UIKit \
