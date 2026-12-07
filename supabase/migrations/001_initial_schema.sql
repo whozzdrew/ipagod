@@ -265,6 +265,24 @@ CREATE TABLE IF NOT EXISTS integrations (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 19. Payment Links
+CREATE TABLE IF NOT EXISTS payment_links (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title TEXT NOT NULL,
+  description TEXT,
+  amount NUMERIC(12, 2) NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  billing_type TEXT NOT NULL CHECK (billing_type IN ('one_time', 'subscription')) DEFAULT 'one_time',
+  billing_interval TEXT,
+  stripe_product_id TEXT NOT NULL,
+  stripe_price_id TEXT NOT NULL,
+  stripe_payment_link_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  client_id UUID REFERENCES clients(id) ON DELETE SET NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
 CREATE INDEX IF NOT EXISTS idx_leads_stage ON leads(stage);
