@@ -1,175 +1,295 @@
 import UIKit
-import WebKit
 
-class ViewController: UIViewController, WKNavigationDelegate {
-    private var webView: WKWebView!
-    private var setupView: UIView!
-    private var urlField: UITextField!
-    private var errorLabel: UILabel!
-    private var connectButton: UIButton!
-    private let defaultUrlKey = "atelier_server_url"
+// MARK: - Supabase REST Client
+final class SupabaseAPI {
+    static let shared = SupabaseAPI()
+    private let baseURL = "https://cgexoiknmboridqarpul.supabase.co/rest/v1"
+    private let apiKey = "sb_publishable_TdGksS_aZ2p4lBvP5va24Q_VBrfGZmT"
 
-    override var preferredStatusBarStyle: UIStatusBarStyle {
-        return .lightContent
+    func fetch<T: Decodable>(_ table: String, query: String = "select=*&order=created_at.desc", completion: @escaping (Result<[T], Error>) -> Void) {
+        guard let url = URL(string: "\(baseURL)/\(table)?\(query)") else { return }
+        var req = URLRequest(url: url)
+        req.setValue(apiKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            DispatchQueue.main.async {
+                if let err = err { completion(.failure(err)); return }
+                guard let data = data else { completion(.success([])); return }
+                do {
+                    let decoded = try JSONDecoder().decode([T].self, from: data)
+                    completion(.success(decoded))
+                } catch {
+                    completion(.success([]))
+                }
+            }
+        }.resume()
     }
+
+    func insert(_ table: String, body: [String: Any], completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "\(baseURL)/\(table)") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(apiKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("return=minimal", forHTTPHeaderField: "Prefer")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            DispatchQueue.main.async {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+                completion(code >= 200 && code < 300)
+            }
+        }.resume()
+    }
+
+    func delete(_ table: String, id: String, completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "\(baseURL)/\(table)?id=eq.\(id)") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue(apiKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            DispatchQueue.main.async {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 500
+                completion(code >= 200 && code < 300)
+            }
+        }.resume()
+    }
+}
+
+// MARK: - Models
+struct LeadItem: Decodable {
+    let id: String
+    let full_name: String?
+    let email: String?
+    let company: String?
+    let stage: String?
+    let estimated_budget: Double?
+}
+
+struct MeetingItem: Decodable {
+    let id: String
+    let title: String?
+    let client_name: String?
+    let start_time: String?
+    let status: String?
+}
+
+struct ClientItem: Decodable {
+    let id: String
+    let full_name: String?
+    let company: String?
+    let contract_value: Double?
+    let payment_status: String?
+}
+
+// MARK: - Overview VC
+class OverviewVC: UITableViewController {
+    private var leadsCount = 0
+    private var meetingsCount = 0
+    private var clientsCount = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.086, green: 0.086, blue: 0.094, alpha: 1.0)
+        title = "Overview"
+        navigationController?.navigationBar.prefersLargeTitles = true
+        tableView = UITableView(frame: .zero, style: .insetGrouped)
+        refreshControl = UIRefreshControl()
+        refreshControl?.addTarget(self, action: #selector(loadData), for: .valueChanged)
+        loadData()
+    }
 
-        setupWebView()
-        setupConnectScreen()
-
-        if let saved = UserDefaults.standard.string(forKey: defaultUrlKey),
-           let url = URL(string: saved) {
-            showWebView(url: url)
-        } else {
-            showSetupScreen()
+    @objc private func loadData() {
+        let group = DispatchGroup()
+        group.enter()
+        SupabaseAPI.shared.fetch("leads") { (res: Result<[LeadItem], Error>) in
+            if case .success(let items) = res { self.leadsCount = items.count }
+            group.leave()
+        }
+        group.enter()
+        SupabaseAPI.shared.fetch("meetings") { (res: Result<[MeetingItem], Error>) in
+            if case .success(let items) = res { self.meetingsCount = items.count }
+            group.leave()
+        }
+        group.enter()
+        SupabaseAPI.shared.fetch("clients") { (res: Result<[ClientItem], Error>) in
+            if case .success(let items) = res { self.clientsCount = items.count }
+            group.leave()
+        }
+        group.notify(queue: .main) {
+            self.refreshControl?.endRefreshing()
+            self.tableView.reloadData()
         }
     }
 
-    private func setupWebView() {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.allowsInlineMediaPlayback = true
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 3 }
 
-        webView = WKWebView(frame: .zero, configuration: config)
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        webView.navigationDelegate = self
-        webView.isOpaque = false
-        webView.backgroundColor = view.backgroundColor
-        webView.scrollView.backgroundColor = view.backgroundColor
-        view.addSubview(webView)
-
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
-    }
-
-    private func setupConnectScreen() {
-        setupView = UIView()
-        setupView.translatesAutoresizingMaskIntoConstraints = false
-        setupView.backgroundColor = view.backgroundColor
-        view.addSubview(setupView)
-
-        NSLayoutConstraint.activate([
-            setupView.topAnchor.constraint(equalTo: view.topAnchor),
-            setupView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            setupView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            setupView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
-
-        let logo = UILabel()
-        logo.text = "A"
-        logo.textColor = .white
-        logo.font = .systemFont(ofSize: 22, weight: .semibold)
-        logo.textAlignment = .center
-        logo.backgroundColor = UIColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1.0)
-        logo.layer.cornerRadius = 12
-        logo.clipsToBounds = true
-        logo.translatesAutoresizingMaskIntoConstraints = false
-
-        let titleLabel = UILabel()
-        titleLabel.text = "Atelier Agency OS"
-        titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 22, weight: .semibold)
-        titleLabel.textAlignment = .center
-
-        let subtitleLabel = UILabel()
-        subtitleLabel.text = "Ingresa la dirección de tu Mac (en el mismo Wi-Fi) para sincronizar tu cuenta."
-        subtitleLabel.textColor = UIColor(white: 0.65, alpha: 1.0)
-        subtitleLabel.font = .systemFont(ofSize: 13)
-        subtitleLabel.textAlignment = .center
-        subtitleLabel.numberOfLines = 0
-
-        urlField = UITextField()
-        urlField.placeholder = "http://192.168.1.X:3456"
-        urlField.textColor = .white
-        urlField.tintColor = UIColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1.0)
-        urlField.backgroundColor = UIColor(white: 1.0, alpha: 0.07)
-        urlField.layer.cornerRadius = 10
-        urlField.layer.borderWidth = 1
-        urlField.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
-        urlField.keyboardType = .URL
-        urlField.autocapitalizationType = .none
-        urlField.autocorrectionType = .no
-        urlField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 44))
-        urlField.leftViewMode = .always
-        urlField.attributedPlaceholder = NSAttributedString(
-            string: "http://192.168.1.X:3456",
-            attributes: [.foregroundColor: UIColor(white: 0.45, alpha: 1.0)]
-        )
-        urlField.translatesAutoresizingMaskIntoConstraints = false
-        urlField.heightAnchor.constraint(equalToConstant: 44).isActive = true
-
-        errorLabel = UILabel()
-        errorLabel.textColor = UIColor(red: 1.0, green: 0.35, blue: 0.35, alpha: 1.0)
-        errorLabel.font = .systemFont(ofSize: 12)
-        errorLabel.textAlignment = .center
-        errorLabel.numberOfLines = 0
-        errorLabel.isHidden = true
-
-        connectButton = UIButton(type: .system)
-        connectButton.setTitle("Conectar", for: .normal)
-        connectButton.setTitleColor(.white, for: .normal)
-        connectButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        connectButton.backgroundColor = UIColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1.0)
-        connectButton.layer.cornerRadius = 10
-        connectButton.translatesAutoresizingMaskIntoConstraints = false
-        connectButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        connectButton.addTarget(self, action: #selector(handleConnect), for: .touchUpInside)
-
-        let stack = UIStackView(arrangedSubviews: [logo, titleLabel, subtitleLabel, urlField, errorLabel, connectButton])
-        stack.axis = .vertical
-        stack.spacing = 14
-        stack.alignment = .fill
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        setupView.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            logo.widthAnchor.constraint(equalToConstant: 48),
-            logo.heightAnchor.constraint(equalToConstant: 48),
-            stack.centerYAnchor.constraint(equalTo: setupView.centerYAnchor, constant: -30),
-            stack.leadingAnchor.constraint(equalTo: setupView.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(equalTo: setupView.trailingAnchor, constant: -28),
-        ])
-    }
-
-    @objc private func handleConnect() {
-        view.endEditing(true)
-        var raw = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !raw.hasPrefix("http://") && !raw.hasPrefix("https://") {
-            raw = "http://\(raw)"
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+        switch indexPath.row {
+        case 0:
+            cell.textLabel?.text = "Total Leads"
+            cell.detailTextLabel?.text = "\(leadsCount)"
+        case 1:
+            cell.textLabel?.text = "Meetings"
+            cell.detailTextLabel?.text = "\(meetingsCount)"
+        default:
+            cell.textLabel?.text = "Active Clients"
+            cell.detailTextLabel?.text = "\(clientsCount)"
         }
-        guard let url = URL(string: raw), url.host != nil else {
-            errorLabel.text = "Ingresa una dirección válida, por ejemplo: http://192.168.1.68:3456"
-            errorLabel.isHidden = false
-            return
+        cell.selectionStyle = .none
+        return cell
+    }
+}
+
+// MARK: - Leads VC
+class LeadsVC: UITableViewController {
+    private var leads: [LeadItem] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Leads"
+        navigationController?.navigationBar.prefersLargeTitles = true
+        tableView = UITableView(frame: .zero, style: .insetGrouped)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addLead))
+        refreshControl = UIRefreshControl()
+        refreshControl?.addTarget(self, action: #selector(loadLeads), for: .valueChanged)
+        loadLeads()
+    }
+
+    @objc private func loadLeads() {
+        SupabaseAPI.shared.fetch("leads") { (res: Result<[LeadItem], Error>) in
+            if case .success(let items) = res {
+                self.leads = items
+                self.tableView.reloadData()
+            }
+            self.refreshControl?.endRefreshing()
         }
-        errorLabel.isHidden = true
-        UserDefaults.standard.set(raw, forKey: defaultUrlKey)
-        showWebView(url: url)
     }
 
-    private func showSetupScreen() {
-        setupView.isHidden = false
-        webView.isHidden = true
+    @objc private func addLead() {
+        let alert = UIAlertController(title: "New Lead", message: "All fields are optional", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "Full Name" }
+        alert.addTextField { $0.placeholder = "Email"; $0.keyboardType = .emailAddress }
+        alert.addTextField { $0.placeholder = "Company" }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Add", style: .default) { _ in
+            let name = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let email = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let company = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let finalName = !name.isEmpty ? name : (!company.isEmpty ? company : (!email.isEmpty ? email : "Untitled Lead"))
+            SupabaseAPI.shared.insert("leads", body: [
+                "full_name": finalName,
+                "email": email,
+                "company": company,
+                "stage": "New Lead"
+            ]) { _ in
+                self.loadLeads()
+            }
+        })
+        present(alert, animated: true)
     }
 
-    private func showWebView(url: URL) {
-        setupView.isHidden = true
-        webView.isHidden = false
-        webView.load(URLRequest(url: url))
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        leads.count
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        urlField.text = UserDefaults.standard.string(forKey: defaultUrlKey)
-        errorLabel.text = "No se pudo conectar (\(error.localizedDescription)). Verifica que la app esté abierta en tu Mac."
-        errorLabel.isHidden = false
-        showSetupScreen()
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let l = leads[indexPath.row]
+        cell.textLabel?.text = l.full_name ?? "Untitled Lead"
+        cell.detailTextLabel?.text = [l.company, l.stage].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
+        if editingStyle == .delete {
+            let id = leads[indexPath.row].id
+            SupabaseAPI.shared.delete("leads", id: id) { _ in
+                self.loadLeads()
+            }
+        }
+    }
+}
+
+// MARK: - Meetings VC
+class MeetingsVC: UITableViewController {
+    private var meetings: [MeetingItem] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Meetings"
+        navigationController?.navigationBar.prefersLargeTitles = true
+        tableView = UITableView(frame: .zero, style: .insetGrouped)
+        refreshControl = UIRefreshControl()
+        refreshControl?.addTarget(self, action: #selector(loadMeetings), for: .valueChanged)
+        loadMeetings()
+    }
+
+    @objc private func loadMeetings() {
+        SupabaseAPI.shared.fetch("meetings", query: "select=*&order=start_time.asc") { (res: Result<[MeetingItem], Error>) in
+            if case .success(let items) = res {
+                self.meetings = items
+                self.tableView.reloadData()
+            }
+            self.refreshControl?.endRefreshing()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        meetings.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let m = meetings[indexPath.row]
+        cell.textLabel?.text = m.title ?? m.client_name ?? "Meeting"
+        cell.detailTextLabel?.text = [m.start_time, m.status].compactMap { $0 }.joined(separator: " · ")
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        return cell
+    }
+}
+
+// MARK: - Clients VC
+class ClientsVC: UITableViewController {
+    private var clients: [ClientItem] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Clients"
+        navigationController?.navigationBar.prefersLargeTitles = true
+        tableView = UITableView(frame: .zero, style: .insetGrouped)
+        refreshControl = UIRefreshControl()
+        refreshControl?.addTarget(self, action: #selector(loadClients), for: .valueChanged)
+        loadClients()
+    }
+
+    @objc private func loadClients() {
+        SupabaseAPI.shared.fetch("clients") { (res: Result<[ClientItem], Error>) in
+            if case .success(let items) = res {
+                self.clients = items
+                self.tableView.reloadData()
+            }
+            self.refreshControl?.endRefreshing()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        clients.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let c = clients[indexPath.row]
+        cell.textLabel?.text = c.company ?? c.full_name ?? "Client"
+        let val = c.contract_value ?? 0
+        cell.detailTextLabel?.text = "$\(Int(val)) · \(c.payment_status ?? "Pending")"
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        return cell
     }
 }
 
@@ -182,7 +302,25 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
         let win = UIWindow(frame: UIScreen.main.bounds)
-        win.rootViewController = ViewController()
+        win.overrideUserInterfaceStyle = .dark
+
+        let overview = UINavigationController(rootViewController: OverviewVC())
+        overview.tabBarItem = UITabBarItem(title: "Overview", image: UIImage(systemName: "square.grid.2x2"), tag: 0)
+
+        let leads = UINavigationController(rootViewController: LeadsVC())
+        leads.tabBarItem = UITabBarItem(title: "Leads", image: UIImage(systemName: "person.2"), tag: 1)
+
+        let meetings = UINavigationController(rootViewController: MeetingsVC())
+        meetings.tabBarItem = UITabBarItem(title: "Meetings", image: UIImage(systemName: "calendar"), tag: 2)
+
+        let clients = UINavigationController(rootViewController: ClientsVC())
+        clients.tabBarItem = UITabBarItem(title: "Clients", image: UIImage(systemName: "briefcase"), tag: 3)
+
+        let tabs = UITabBarController()
+        tabs.viewControllers = [overview, leads, meetings, clients]
+        tabs.tabBar.tintColor = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 1.0)
+
+        win.rootViewController = tabs
         win.makeKeyAndVisible()
         self.window = win
         return true
