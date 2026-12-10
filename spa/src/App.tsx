@@ -112,11 +112,9 @@ export function App() {
   const [paymentLinks, setPaymentLinks] = useState<any[]>([]);
   const [stripeRev, setStripeRev] = useState<any>({
     connected: false,
-    grossRevenue: 0,
-    availableBalance: 0,
-    pendingBalance: 0,
     currency: "USD",
-    byCurrency: {
+    usdToMxnRate: 20,
+    converted: {
       USD: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
       MXN: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
     },
@@ -468,7 +466,7 @@ export function App() {
     );
   }
 
-  const selectedStripeTotals = stripeRev.byCurrency?.[revCurrency] || {
+  const selectedStripeTotals = stripeRev.converted?.[revCurrency] || {
     grossRevenue: 0,
     availableBalance: 0,
     pendingBalance: 0,
@@ -864,7 +862,7 @@ export function App() {
                           </div>
                         </div>
                         <div style={{ fontSize: 11, color: "#98989d", marginTop: 4 }}>
-                          Disponible: ${selectedStripeTotals.availableBalance.toLocaleString()} {revCurrency} · Pendiente: ${selectedStripeTotals.pendingBalance.toLocaleString()} {revCurrency}
+                          Disponible: ${selectedStripeTotals.availableBalance.toLocaleString()} {revCurrency} · Pendiente: ${selectedStripeTotals.pendingBalance.toLocaleString()} {revCurrency} · 1 USD = {stripeRev.usdToMxnRate || 20} MXN
                         </div>
                       </div>
                       <button className="btn btn-danger" onClick={async () => { await disconnectStripeKey(); notify("Stripe desconectado"); loadAll(); }}>Desconectar</button>

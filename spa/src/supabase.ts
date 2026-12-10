@@ -151,21 +151,48 @@ export interface CurrencyTotals {
   pendingBalance: number;
 }
 
+async function fetchUsdRates(): Promise<Record<string, number>> {
+  const fallback: Record<string, number> = {
+    USD: 1,
+    MXN: 20.0,
+    EUR: 0.92,
+    GBP: 0.79,
+    CAD: 1.4,
+    AUD: 1.54,
+    BRL: 5.8,
+    COP: 4300,
+    ARS: 1000,
+    CLP: 950,
+    CHF: 0.88,
+    JPY: 150,
+  };
+  try {
+    const res = await fetch("https://open.er-api.com/v6/latest/USD");
+    if (!res.ok) return fallback;
+    const data = await res.json();
+    if (data?.rates && typeof data.rates.MXN === "number") {
+      return { ...fallback, ...data.rates };
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function fetchStripeRevenue() {
   const stored = await getStoredStripeKey();
-  const emptyByCurrency: Record<string, CurrencyTotals> = {
-    USD: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
-    MXN: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+  const emptyTotals = { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 };
+  const emptyConverted: Record<"USD" | "MXN", CurrencyTotals> = {
+    USD: { ...emptyTotals },
+    MXN: { ...emptyTotals },
   };
   if (!stored.key) {
     return {
       connected: false,
       accountName: null,
       currency: "USD",
-      availableBalance: 0,
-      pendingBalance: 0,
-      grossRevenue: 0,
-      byCurrency: emptyByCurrency,
+      usdToMxnRate: 20,
+      converted: emptyConverted,
       recentCharges: [] as Array<{
         id: string;
         amount: number;
@@ -177,86 +204,103 @@ export async function fetchStripeRevenue() {
     };
   }
   try {
-    const [balRes, chRes] = await Promise.all([
+    const [balRes, chRes, rates] = await Promise.all([
       fetch(`${STRIPE_API}/balance`, {
         headers: { Authorization: `Bearer ${stored.key}` },
       }),
       fetch(`${STRIPE_API}/charges?limit=100`, {
         headers: { Authorization: `Bearer ${stored.key}` },
       }),
+      fetchUsdRates(),
     ]);
+    const mxnRate = rates.MXN || 20;
+
     if (!balRes.ok || !chRes.ok) {
       return {
         connected: true,
         accountName: stored.accountName,
         currency: stored.currency,
-        availableBalance: 0,
-        pendingBalance: 0,
-        grossRevenue: 0,
-        byCurrency: emptyByCurrency,
+        usdToMxnRate: mxnRate,
+        converted: emptyConverted,
         recentCharges: [],
       };
     }
     const bal = await balRes.json();
     const ch = await chRes.json();
 
-    const byCurrency: Record<string, CurrencyTotals> = {
-      USD: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
-      MXN: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
-    };
-    const ensureCurr = (curr: string) => {
+    const toUsd = (amountMajor: number, curr: string) => {
       const code = curr.toUpperCase();
-      if (!byCurrency[code]) {
-        byCurrency[code] = { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 };
-      }
-      return code;
+      const rate = rates[code];
+      if (!rate || rate <= 0) return amountMajor;
+      return amountMajor / rate;
     };
 
+    const zeroDec = new Set(["JPY", "CLP", "KRW", "VND"]);
+    const toMajor = (minor: number, curr: string) =>
+      zeroDec.has(curr.toUpperCase()) ? minor : minor / 100;
+
+    let availUsd = 0;
     for (const b of bal.available || []) {
-      const code = ensureCurr(b.currency || stored.currency);
-      byCurrency[code].availableBalance += (b.amount || 0) / 100;
+      const c = String(b.currency || stored.currency).toUpperCase();
+      availUsd += toUsd(toMajor(b.amount || 0, c), c);
     }
+
+    let pendUsd = 0;
     for (const b of bal.pending || []) {
-      const code = ensureCurr(b.currency || stored.currency);
-      byCurrency[code].pendingBalance += (b.amount || 0) / 100;
+      const c = String(b.currency || stored.currency).toUpperCase();
+      pendUsd += toUsd(toMajor(b.amount || 0, c), c);
     }
 
     const list = Array.isArray(ch.data) ? ch.data : [];
+    let grossUsd = 0;
     for (const c of list) {
       if (c.status === "succeeded" && !c.refunded) {
-        const code = ensureCurr(c.currency || stored.currency);
-        byCurrency[code].grossRevenue += ((c.amount || 0) - (c.amount_refunded || 0)) / 100;
+        const code = String(c.currency || stored.currency).toUpperCase();
+        const netMinor = (c.amount || 0) - (c.amount_refunded || 0);
+        grossUsd += toUsd(toMajor(netMinor, code), code);
       }
     }
 
-    const def = byCurrency[stored.currency] || byCurrency.USD;
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    const converted: Record<"USD" | "MXN", CurrencyTotals> = {
+      USD: {
+        grossRevenue: round2(grossUsd),
+        availableBalance: round2(availUsd),
+        pendingBalance: round2(pendUsd),
+      },
+      MXN: {
+        grossRevenue: round2(grossUsd * mxnRate),
+        availableBalance: round2(availUsd * mxnRate),
+        pendingBalance: round2(pendUsd * mxnRate),
+      },
+    };
 
     return {
       connected: true,
       accountName: stored.accountName,
       currency: stored.currency,
-      availableBalance: def.availableBalance,
-      pendingBalance: def.pendingBalance,
-      grossRevenue: def.grossRevenue,
-      byCurrency,
-      recentCharges: list.slice(0, 10).map((c: { id: string; amount: number; currency: string; description: string | null; receipt_email?: string | null; created: number; status: string }) => ({
-        id: c.id,
-        amount: (c.amount || 0) / 100,
-        currency: String(c.currency || stored.currency).toUpperCase(),
-        description: c.description || c.receipt_email || c.id,
-        created: c.created,
-        status: c.status,
-      })),
+      usdToMxnRate: round2(mxnRate),
+      converted,
+      recentCharges: list.slice(0, 10).map((c: { id: string; amount: number; currency: string; description: string | null; receipt_email?: string | null; created: number; status: string }) => {
+        const code = String(c.currency || stored.currency).toUpperCase();
+        return {
+          id: c.id,
+          amount: toMajor(c.amount || 0, code),
+          currency: code,
+          description: c.description || c.receipt_email || c.id,
+          created: c.created,
+          status: c.status,
+        };
+      }),
     };
   } catch {
     return {
       connected: true,
       accountName: stored.accountName,
       currency: stored.currency,
-      availableBalance: 0,
-      pendingBalance: 0,
-      grossRevenue: 0,
-      byCurrency: emptyByCurrency,
+      usdToMxnRate: 20,
+      converted: emptyConverted,
       recentCharges: [],
     };
   }
