@@ -145,8 +145,18 @@ export async function disconnectStripeKey() {
     .eq("provider", "stripe");
 }
 
+export interface CurrencyTotals {
+  grossRevenue: number;
+  availableBalance: number;
+  pendingBalance: number;
+}
+
 export async function fetchStripeRevenue() {
   const stored = await getStoredStripeKey();
+  const emptyByCurrency: Record<string, CurrencyTotals> = {
+    USD: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+    MXN: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+  };
   if (!stored.key) {
     return {
       connected: false,
@@ -155,6 +165,7 @@ export async function fetchStripeRevenue() {
       availableBalance: 0,
       pendingBalance: 0,
       grossRevenue: 0,
+      byCurrency: emptyByCurrency,
       recentCharges: [] as Array<{
         id: string;
         amount: number;
@@ -170,7 +181,7 @@ export async function fetchStripeRevenue() {
       fetch(`${STRIPE_API}/balance`, {
         headers: { Authorization: `Bearer ${stored.key}` },
       }),
-      fetch(`${STRIPE_API}/charges?limit=30`, {
+      fetch(`${STRIPE_API}/charges?limit=100`, {
         headers: { Authorization: `Bearer ${stored.key}` },
       }),
     ]);
@@ -182,26 +193,53 @@ export async function fetchStripeRevenue() {
         availableBalance: 0,
         pendingBalance: 0,
         grossRevenue: 0,
+        byCurrency: emptyByCurrency,
         recentCharges: [],
       };
     }
     const bal = await balRes.json();
     const ch = await chRes.json();
-    const avail = (bal.available || []).reduce((s: number, b: { amount: number }) => s + (b.amount || 0), 0);
-    const pend = (bal.pending || []).reduce((s: number, b: { amount: number }) => s + (b.amount || 0), 0);
+
+    const byCurrency: Record<string, CurrencyTotals> = {
+      USD: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+      MXN: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+    };
+    const ensureCurr = (curr: string) => {
+      const code = curr.toUpperCase();
+      if (!byCurrency[code]) {
+        byCurrency[code] = { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 };
+      }
+      return code;
+    };
+
+    for (const b of bal.available || []) {
+      const code = ensureCurr(b.currency || stored.currency);
+      byCurrency[code].availableBalance += (b.amount || 0) / 100;
+    }
+    for (const b of bal.pending || []) {
+      const code = ensureCurr(b.currency || stored.currency);
+      byCurrency[code].pendingBalance += (b.amount || 0) / 100;
+    }
+
     const list = Array.isArray(ch.data) ? ch.data : [];
-    const gross = list
-      .filter((c: { status: string; refunded: boolean }) => c.status === "succeeded" && !c.refunded)
-      .reduce((s: number, c: { amount: number; amount_refunded?: number }) => s + ((c.amount || 0) - (c.amount_refunded || 0)), 0);
+    for (const c of list) {
+      if (c.status === "succeeded" && !c.refunded) {
+        const code = ensureCurr(c.currency || stored.currency);
+        byCurrency[code].grossRevenue += ((c.amount || 0) - (c.amount_refunded || 0)) / 100;
+      }
+    }
+
+    const def = byCurrency[stored.currency] || byCurrency.USD;
 
     return {
       connected: true,
       accountName: stored.accountName,
       currency: stored.currency,
-      availableBalance: avail / 100,
-      pendingBalance: pend / 100,
-      grossRevenue: gross / 100,
-      recentCharges: list.slice(0, 6).map((c: { id: string; amount: number; currency: string; description: string | null; receipt_email?: string | null; created: number; status: string }) => ({
+      availableBalance: def.availableBalance,
+      pendingBalance: def.pendingBalance,
+      grossRevenue: def.grossRevenue,
+      byCurrency,
+      recentCharges: list.slice(0, 10).map((c: { id: string; amount: number; currency: string; description: string | null; receipt_email?: string | null; created: number; status: string }) => ({
         id: c.id,
         amount: (c.amount || 0) / 100,
         currency: String(c.currency || stored.currency).toUpperCase(),
@@ -218,6 +256,7 @@ export async function fetchStripeRevenue() {
       availableBalance: 0,
       pendingBalance: 0,
       grossRevenue: 0,
+      byCurrency: emptyByCurrency,
       recentCharges: [],
     };
   }

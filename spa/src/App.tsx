@@ -110,7 +110,21 @@ export function App() {
   const [projects, setProjects] = useState<any[]>([]);
   const [tasks, setTasks] = useState<any[]>([]);
   const [paymentLinks, setPaymentLinks] = useState<any[]>([]);
-  const [stripeRev, setStripeRev] = useState<any>({ connected: false, grossRevenue: 0, availableBalance: 0, pendingBalance: 0, currency: "USD", recentCharges: [] });
+  const [stripeRev, setStripeRev] = useState<any>({
+    connected: false,
+    grossRevenue: 0,
+    availableBalance: 0,
+    pendingBalance: 0,
+    currency: "USD",
+    byCurrency: {
+      USD: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+      MXN: { grossRevenue: 0, availableBalance: 0, pendingBalance: 0 },
+    },
+    recentCharges: [],
+  });
+  const [revCurrency, setRevCurrency] = useState<"MXN" | "USD">(() =>
+    localStorage.getItem("atelier_rev_curr") === "USD" ? "USD" : "MXN"
+  );
 
   // UI states
   const [leadView, setLeadView] = useState<"board" | "list">("board");
@@ -454,8 +468,13 @@ export function App() {
     );
   }
 
+  const selectedStripeTotals = stripeRev.byCurrency?.[revCurrency] || {
+    grossRevenue: 0,
+    availableBalance: 0,
+    pendingBalance: 0,
+  };
   const totalRevenue = stripeRev.connected
-    ? stripeRev.grossRevenue
+    ? selectedStripeTotals.grossRevenue
     : clients.reduce((s, c) => s + (Number(c.contract_value) || 0), 0);
   const wonCount = leads.filter((l) => l.stage === "Won").length;
   const convRate = leads.length ? Math.round((wonCount / leads.length) * 100) : 0;
@@ -555,8 +574,30 @@ export function App() {
                     <div className="metric-cell"><div className="metric-label">Conv.</div><div className="metric-val">{convRate}%</div></div>
                     <div className="metric-cell"><div className="metric-label">{t.clients}</div><div className="metric-val">{clients.length}</div></div>
                     <div className="metric-cell">
-                      <div className="metric-label">{stripeRev.connected ? "Stripe Revenue" : "Revenue"}</div>
-                      <div className="metric-val">${totalRevenue.toLocaleString()}</div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <span className="metric-label">{stripeRev.connected ? "Stripe Revenue" : "Revenue"}</span>
+                        {stripeRev.connected && (
+                          <div className="segmented" style={{ padding: 2 }}>
+                            <button
+                              style={{ padding: "2px 6px", fontSize: 10 }}
+                              className={revCurrency === "MXN" ? "active" : ""}
+                              onClick={() => { setRevCurrency("MXN"); localStorage.setItem("atelier_rev_curr", "MXN"); }}
+                            >
+                              MXN
+                            </button>
+                            <button
+                              style={{ padding: "2px 6px", fontSize: 10 }}
+                              className={revCurrency === "USD" ? "active" : ""}
+                              onClick={() => { setRevCurrency("USD"); localStorage.setItem("atelier_rev_curr", "USD"); }}
+                            >
+                              USD
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="metric-val">
+                        ${totalRevenue.toLocaleString()} <span style={{ fontSize: 12, color: "#98989d", fontWeight: 500 }}>{stripeRev.connected ? revCurrency : ""}</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -815,8 +856,16 @@ export function App() {
                   {stripeRev.connected ? (
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                       <div>
-                        <div>{stripeRev.accountName} · <strong>${stripeRev.grossRevenue.toLocaleString()} {stripeRev.currency}</strong></div>
-                        <div style={{ fontSize: 11, color: "#98989d" }}>Disponible: ${stripeRev.availableBalance.toLocaleString()}</div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span>{stripeRev.accountName} · <strong>${selectedStripeTotals.grossRevenue.toLocaleString()} {revCurrency}</strong></span>
+                          <div className="segmented" style={{ padding: 2 }}>
+                            <button type="button" style={{ padding: "2px 8px", fontSize: 11 }} className={revCurrency === "MXN" ? "active" : ""} onClick={() => { setRevCurrency("MXN"); localStorage.setItem("atelier_rev_curr", "MXN"); }}>MXN</button>
+                            <button type="button" style={{ padding: "2px 8px", fontSize: 11 }} className={revCurrency === "USD" ? "active" : ""} onClick={() => { setRevCurrency("USD"); localStorage.setItem("atelier_rev_curr", "USD"); }}>USD</button>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: 11, color: "#98989d", marginTop: 4 }}>
+                          Disponible: ${selectedStripeTotals.availableBalance.toLocaleString()} {revCurrency} · Pendiente: ${selectedStripeTotals.pendingBalance.toLocaleString()} {revCurrency}
+                        </div>
                       </div>
                       <button className="btn btn-danger" onClick={async () => { await disconnectStripeKey(); notify("Stripe desconectado"); loadAll(); }}>Desconectar</button>
                     </div>
