@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import UserNotifications
 
 final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     private let wwwRoot: URL
@@ -57,8 +58,53 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
 }
 
+final class NotificationBridge: NSObject, WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        let enabled = body["enabled"] as? Bool ?? false
+        let minutesBefore = body["minutesBefore"] as? Int ?? 15
+        let meetings = body["meetings"] as? [[String: Any]] ?? []
+
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { requests in
+            let ids = requests.map(\.identifier).filter { $0.hasPrefix("atelier_meeting_") }
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+
+            guard enabled else { return }
+
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                guard granted else { return }
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let isoBasic = ISO8601DateFormatter()
+
+                for m in meetings {
+                    guard let id = m["id"] as? String,
+                          let title = m["title"] as? String,
+                          let startStr = m["start_time"] as? String,
+                          let startDate = iso.date(from: startStr) ?? isoBasic.date(from: startStr) else { continue }
+
+                    let fireDate = startDate.addingTimeInterval(TimeInterval(-minutesBefore * 60))
+                    let interval = fireDate.timeIntervalSinceNow
+                    if interval <= 5 { continue }
+
+                    let content = UNMutableNotificationContent()
+                    content.title = "Recordatorio de Reunión"
+                    content.body = "\(title) empieza en \(minutesBefore) min"
+                    content.sound = .default
+
+                    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+                    let req = UNNotificationRequest(identifier: "atelier_meeting_\(id)", content: content, trigger: trigger)
+                    center.add(req)
+                }
+            }
+        }
+    }
+}
+
 class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
     private var webView: WKWebView!
+    private let notifBridge = NotificationBridge()
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
@@ -73,6 +119,7 @@ class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.setURLSchemeHandler(LocalSchemeHandler(wwwRoot: wwwURL), forURLScheme: "app")
+        config.userContentController.add(notifBridge, name: "notifications")
 
         webView = WKWebView(frame: view.bounds, configuration: config)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -96,18 +143,23 @@ class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
 }
 
 @main
-class AppDelegate: UIResponder, UIApplicationDelegate {
+class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     var window: UIWindow?
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
         let win = UIWindow(frame: UIScreen.main.bounds)
         win.overrideUserInterfaceStyle = .dark
         win.rootViewController = ViewController()
         win.makeKeyAndVisible()
         self.window = win
         return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 }

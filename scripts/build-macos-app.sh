@@ -22,7 +22,7 @@ cp -R "$ROOT_DIR/dist-spa/." "$RESOURCES_DIR/www/"
 
 echo "3. Compiling native macOS Swift binary (arm64)..."
 swiftc -O -target arm64-apple-macosx13.0 \
-  -framework Cocoa -framework WebKit \
+  -framework Cocoa -framework WebKit -framework UserNotifications \
   "$ROOT_DIR/macos/main.swift" \
   -o "$MACOS_DIR/AtelierAgencyOS"
 

@@ -36,6 +36,7 @@ jobs:
             -target arm64-apple-ios16.0 \
             -framework UIKit \
             -framework WebKit \
+            -framework UserNotifications \
             ios/main.swift \
             -o "$APP_DIR/AtelierAgencyOS"
 
