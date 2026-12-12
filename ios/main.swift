@@ -102,9 +102,46 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler {
     }
 }
 
+final class AIProxyBridge: NSObject, WKScriptMessageHandler {
+    weak var webView: WKWebView?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let reqId = body["id"] as? String,
+              let urlStr = body["url"] as? String,
+              let apiKey = body["apiKey"] as? String,
+              let payloadStr = body["payload"] as? String,
+              let url = URL(string: urlStr) else { return }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 90
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payloadStr.data(using: .utf8)
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let resultDict: [String: Any]
+            if let err = err {
+                resultDict = ["ok": false, "status": status, "body": err.localizedDescription]
+            } else {
+                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                resultDict = ["ok": status >= 200 && status < 300, "status": status, "body": text]
+            }
+            let jsonData = (try? JSONSerialization.data(withJSONObject: resultDict)) ?? Data()
+            let b64 = jsonData.base64EncodedString()
+            DispatchQueue.main.async {
+                self?.webView?.evaluateJavaScript("window.__onAiResponse && window.__onAiResponse('\(reqId)', '\(b64)');", completionHandler: nil)
+            }
+        }.resume()
+    }
+}
+
 class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
     private var webView: WKWebView!
     private let notifBridge = NotificationBridge()
+    private let aiBridge = AIProxyBridge()
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
@@ -120,8 +157,10 @@ class ViewController: UIViewController, WKUIDelegate, WKNavigationDelegate {
         config.allowsInlineMediaPlayback = true
         config.setURLSchemeHandler(LocalSchemeHandler(wwwRoot: wwwURL), forURLScheme: "app")
         config.userContentController.add(notifBridge, name: "notifications")
+        config.userContentController.add(aiBridge, name: "aiProxy")
 
         webView = WKWebView(frame: view.bounds, configuration: config)
+        aiBridge.webView = webView
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.uiDelegate = self
         webView.navigationDelegate = self

@@ -3,20 +3,22 @@ import {
   LayoutGrid, Users, Calendar, Briefcase, CreditCard, CheckSquare, FileText, Settings,
   Plus, Trash2, Copy, ExternalLink, CheckCircle2, Circle, LogOut, X, RefreshCw,
   ChevronLeft, ChevronRight, Bell, BellOff, Pin, ArrowLeft, Search,
+  Sparkles, Send, Calculator, Play, Pause, RotateCcw,
 } from "lucide-react";
 import {
   supabase, sha256, LEAD_STAGES, CURRENCIES, PAYMENT_STATUSES,
   connectStripeKey, disconnectStripeKey, fetchStripeRevenue,
   createStripePaymentLinkDirect, toggleOrDeletePaymentLink,
 } from "./supabase";
+import { sendAssistantMessage, type ChatMessage } from "./ai";
 
-type TabId = "overview" | "leads" | "meetings" | "notes" | "clients" | "payments" | "tasks" | "settings";
+type TabId = "overview" | "assistant" | "leads" | "meetings" | "notes" | "clients" | "payments" | "quotes" | "tasks" | "settings";
 type Locale = "es" | "en";
 
 const DICT = {
   es: {
-    overview: "Resumen", leads: "Prospectos", meetings: "Calendario", notes: "Notas",
-    clients: "Clientes", payments: "Pagos", tasks: "Tareas", settings: "Ajustes",
+    overview: "Resumen", assistant: "Asistente AI", leads: "Prospectos", meetings: "Calendario", notes: "Notas",
+    clients: "Clientes", payments: "Pagos", quotes: "Cotizador", tasks: "Tareas", settings: "Ajustes",
     newLead: "Nuevo prospecto", newMeeting: "Agendar", newClient: "Nuevo cliente",
     newPayment: "Nuevo link", newNote: "Nueva nota", signIn: "Iniciar sesión",
     createAcc: "Crear cuenta", signOut: "Salir", emptyLeads: "Aún no hay prospectos.",
@@ -25,8 +27,8 @@ const DICT = {
     today: "Hoy", remindersOn: "Recordatorios", remindersOff: "Recordatorios",
   },
   en: {
-    overview: "Overview", leads: "Leads", meetings: "Calendar", notes: "Notes",
-    clients: "Clients", payments: "Payments", tasks: "Tasks", settings: "Settings",
+    overview: "Overview", assistant: "AI Assistant", leads: "Leads", meetings: "Calendar", notes: "Notes",
+    clients: "Clients", payments: "Payments", quotes: "Quotes", tasks: "Tasks", settings: "Settings",
     newLead: "New lead", newMeeting: "Schedule", newClient: "New client",
     newPayment: "New link", newNote: "New note", signIn: "Sign in",
     createAcc: "Create account", signOut: "Sign out", emptyLeads: "No leads yet.",
@@ -141,6 +143,34 @@ export function App() {
   const [taskTitle, setTaskTitle] = useState("");
   const [stripeKeyInput, setStripeKeyInput] = useState("");
   const [agencyNameDraft, setAgencyNameDraft] = useState("");
+
+  // AI Assistant state
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Quotes / Cotizador state
+  const [quoteClient, setQuoteClient] = useState("");
+  const [quoteCurrency, setQuoteCurrency] = useState<"MXN" | "USD">("MXN");
+  const [quoteTax, setQuoteTax] = useState(true);
+  const [quoteItems, setQuoteItems] = useState<Array<{ id: string; desc: string; qty: number; price: number }>>([
+    { id: "1", desc: "Diseño y desarrollo web", qty: 1, price: 15000 },
+  ]);
+
+  // Sidebar Work Timer state
+  const [timerSec, setTimerSec] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const iv = setInterval(() => setTimerSec((s) => s + 1), 1000);
+    return () => clearInterval(iv);
+  }, [timerRunning]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chatMessages, chatLoading]);
 
   const t = DICT[locale];
   const notify = useCallback((msg: string) => { setToastMsg(msg); setTimeout(() => setToastMsg(""), 2600); }, []);
@@ -333,6 +363,96 @@ export function App() {
     catch (err: any) { notify(err.message || "Llave inválida"); }
   }
 
+  async function handleSendChat(overrideText?: string) {
+    const text = (overrideText ?? chatInput).trim();
+    if (!text || chatLoading) return;
+    const userMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: text,
+      timestamp: new Date().toISOString(),
+    };
+    setChatMessages((prev) => [...prev, userMsg]);
+    setChatInput("");
+    setChatLoading(true);
+    try {
+      const res = await sendAssistantMessage([...chatMessages, userMsg], text, {
+        agencyName,
+        leads,
+        meetings,
+        clients,
+        tasks,
+        notes,
+        stripeRevenueMxn: stripeRev.converted?.MXN?.grossRevenue || 0,
+        stripeRevenueUsd: stripeRev.converted?.USD?.grossRevenue || 0,
+      });
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: res.reply,
+          actions: res.actionsExecuted,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+      if (res.actionsExecuted.length > 0) {
+        loadAll();
+      }
+    } catch (err: any) {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `Error al conectar con NVIDIA AI: ${err.message || "intenta de nuevo"}`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
+  async function saveQuoteAsNote() {
+    const sub = quoteItems.reduce((s, it) => s + it.qty * it.price, 0);
+    const iva = quoteTax ? sub * 0.16 : 0;
+    const total = sub + iva;
+    const lines = [
+      `Cliente: ${quoteClient || "Por definir"}`,
+      `Moneda: ${quoteCurrency}`,
+      "",
+      ...quoteItems.map((it) => `• ${it.desc} (${it.qty} × $${it.price.toLocaleString()}) = $${(it.qty * it.price).toLocaleString()}`),
+      "",
+      `Subtotal: $${sub.toLocaleString()} ${quoteCurrency}`,
+      ...(quoteTax ? [`IVA (16%): $${iva.toLocaleString()} ${quoteCurrency}`] : []),
+      `TOTAL: $${total.toLocaleString()} ${quoteCurrency}`,
+    ].join("\n");
+    await supabase.from("agency_notes").insert({
+      title: `Cotización — ${quoteClient || "Proyecto"}`,
+      content: lines,
+      is_pinned: false,
+    });
+    notify("Cotización guardada en Notas");
+    loadAll();
+  }
+
+  async function quoteToStripeLink() {
+    const sub = quoteItems.reduce((s, it) => s + it.qty * it.price, 0);
+    const total = Math.round((quoteTax ? sub * 1.16 : sub) * 100) / 100;
+    if (total <= 0) return;
+    setPayForm({
+      title: `Proyecto — ${quoteClient || "Cliente"}`,
+      description: quoteItems.map((i) => i.desc).join(", ").slice(0, 140),
+      amount: String(total),
+      currency: quoteCurrency,
+      billingType: "one_time",
+      billingInterval: "month",
+    });
+    setTab("payments");
+    notify("Monto cargado en Pagos — dale Generar Link");
+  }
+
   // ── Auth screen
   if (!authReady) return <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#8e8e96" }}>Cargando…</div>;
 
@@ -393,15 +513,18 @@ export function App() {
 
   const navItems: Array<{ id: TabId; label: string; icon: any }> = [
     { id: "overview", label: t.overview, icon: LayoutGrid },
+    { id: "assistant", label: t.assistant, icon: Sparkles },
     { id: "leads", label: t.leads, icon: Users },
     { id: "meetings", label: t.meetings, icon: Calendar },
     { id: "notes", label: t.notes, icon: FileText },
     { id: "clients", label: t.clients, icon: Briefcase },
     { id: "payments", label: t.payments, icon: CreditCard },
+    { id: "quotes", label: t.quotes, icon: Calculator },
     { id: "tasks", label: t.tasks, icon: CheckSquare },
     { id: "settings", label: t.settings, icon: Settings },
   ];
-  const mobileTabs: TabId[] = ["overview", "leads", "meetings", "notes", "payments", "clients"];
+  const mobileTabs: TabId[] = ["overview", "assistant", "leads", "meetings", "notes", "payments"];
+  const timerFormatted = `${pad(Math.floor(timerSec / 3600))}:${pad(Math.floor((timerSec % 3600) / 60))}:${pad(timerSec % 60)}`;
 
   const noteRow = (n: NoteRow) => (
     <button key={n.id} onClick={() => selectNote(n)} className={`note-row ${activeNoteId === n.id ? "active" : ""}`}>
@@ -427,7 +550,7 @@ export function App() {
             const Icon = item.icon;
             return (
               <React.Fragment key={item.id}>
-                {i === 6 && <div className="nav-sep" />}
+                {i === 8 && <div className="nav-sep" />}
                 <button onClick={() => setTab(item.id)} className={`nav-item ${tab === item.id ? "active" : ""}`}>
                   <Icon size={15} /><span>{item.label}</span>
                 </button>
@@ -435,6 +558,23 @@ export function App() {
             );
           })}
         </nav>
+
+        {/* Work Timer */}
+        <div className="timer-box">
+          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, fontWeight: 600, color: timerRunning ? "#0a84ff" : "#c7c7cc" }}>
+            {timerFormatted}
+          </div>
+          <div style={{ display: "flex", gap: 3 }}>
+            <button className="btn btn-ghost icon-btn" style={{ width: 24, height: 24 }} onClick={() => setTimerRunning((r) => !r)} title={timerRunning ? "Pausar" : "Iniciar"}>
+              {timerRunning ? <Pause size={12} /> : <Play size={12} />}
+            </button>
+            {timerSec > 0 && (
+              <button className="btn btn-ghost icon-btn" style={{ width: 24, height: 24 }} onClick={() => { setTimerRunning(false); setTimerSec(0); }} title="Reiniciar">
+                <RotateCcw size={11} />
+              </button>
+            )}
+          </div>
+        </div>
         <div className="sidebar-footer">
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 12, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis" }}>{user.name}</div>
@@ -460,9 +600,80 @@ export function App() {
         </header>
 
         <div className="content-row">
-          <div className={`main-scroll ${tab === "notes" ? "flush" : ""}`}>
-            {/* ───── NOTES: edge-to-edge, no page chrome ───── */}
-            {tab === "notes" ? (
+          <div className={`main-scroll ${tab === "notes" || tab === "assistant" ? "flush" : ""}`}>
+            {/* ───── AI ASSISTANT (NVIDIA NIM) ───── */}
+            {tab === "assistant" ? (
+              <div className="chat-shell">
+                <div className="chat-head">
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <div className="brand-icon" style={{ background: "linear-gradient(135deg,#0a84ff,#635bff)" }}><Sparkles size={13} /></div>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 14 }}>{t.assistant}</div>
+                      <div style={{ fontSize: 11, color: "#8e8e96" }}>NVIDIA Nemotron · Puede crear notas, agendar reuniones, prospectos, tareas y links</div>
+                    </div>
+                  </div>
+                  {chatMessages.length > 0 && (
+                    <button className="btn btn-sm btn-ghost" onClick={() => setChatMessages([])}>Limpiar</button>
+                  )}
+                </div>
+
+                <div className="chat-messages">
+                  {chatMessages.length === 0 ? (
+                    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", paddingTop: 40 }}>
+                      <div className="brand-icon" style={{ width: 44, height: 44, borderRadius: 12, background: "linear-gradient(135deg,#0a84ff,#635bff)", marginBottom: 14 }}>
+                        <Sparkles size={20} />
+                      </div>
+                      <div style={{ fontSize: 18, fontWeight: 650 }}>¿Qué hacemos hoy, {user.name.split(" ")[0]}?</div>
+                      <p style={{ color: "#8e8e96", marginTop: 4, maxWidth: 380 }}>Pídeme agregar notas, agendar reuniones a cualquier hora, crear prospectos o generar un link de pago.</p>
+                      <div className="chat-prompts">
+                        {[
+                          "Agrega una nota llamada Ideas Q1 con 3 estrategias para conseguir clientes",
+                          "Agenda una reunión mañana a las 4:00 PM con Carlos de TechMX",
+                          "Crea una tarea: enviar propuesta y revisar Stripe",
+                          "Dame un resumen rápido de mi agencia hoy",
+                        ].map((prompt) => (
+                          <button key={prompt} className="chat-prompt-btn" onClick={() => handleSendChat(prompt)}>
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    chatMessages.map((msg) => (
+                      <div key={msg.id} className={`chat-bubble ${msg.role}`}>
+                        <div>{msg.content}</div>
+                        {msg.actions && msg.actions.length > 0 && (
+                          <div className="chat-actions-list">
+                            {msg.actions.map((a, idx) => (
+                              <span key={idx} className="chat-action-pill">✓ {a}</span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                  {chatLoading && (
+                    <div className="chat-bubble assistant" style={{ color: "#8e8e96" }}>Pensando y ejecutando…</div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <form className="chat-input-bar" onSubmit={(e) => { e.preventDefault(); handleSendChat(); }}>
+                  <div className="chat-input-inner">
+                    <input
+                      className="input"
+                      style={{ height: 40, borderRadius: 10 }}
+                      placeholder="Ej: Ponme una reunión el viernes a las 11am con Ana y agrega una nota…"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                    />
+                    <button type="submit" disabled={chatLoading || !chatInput.trim()} className="btn btn-primary" style={{ height: 40, padding: "0 16px" }}>
+                      <Send size={15} />
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : tab === "notes" ? (
               <div className={`notes-shell ${mobileEditingNote ? "editing" : ""}`}>
                 <div className="notes-list-pane">
                   <div className="notes-list-head">
@@ -683,22 +894,25 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="cal-grid">
-                      {(locale === "es" ? ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]).map((d) => (
-                        <div key={d} className="cal-dow">{d}</div>
-                      ))}
-                      {cells.map((d) => {
-                        const k = ymd(d); const ms = meetingsByDay[k] || [];
-                        return (
-                          <button key={k} onClick={() => setSelectedDay(k)}
-                            className={`cal-cell ${d.getMonth() !== cm ? "out" : ""} ${k === selectedDay ? "selected" : ""} ${k === todayStr ? "today" : ""}`}>
-                            <span className="cal-num">{d.getDate()}</span>
-                            {ms.slice(0, 2).map((m) => <span key={m.id} className="cal-pill">{fmtTime(m.start_time)} {m.title}</span>)}
-                            {ms.length > 2 && <span className="cal-more">+{ms.length - 2} más</span>}
-                            {ms.length > 0 && <span className="cal-dot" />}
-                          </button>
-                        );
-                      })}
+                    <div className="cal-frame">
+                      <div className="cal-grid">
+                        {(locale === "es" ? ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]).map((d) => (
+                          <div key={d} className="cal-dow">{d}</div>
+                        ))}
+                        {cells.map((d) => {
+                          const k = ymd(d); const ms = meetingsByDay[k] || [];
+                          const isWknd = d.getDay() === 0 || d.getDay() === 6;
+                          return (
+                            <button key={k} onClick={() => setSelectedDay(k)}
+                              className={`cal-cell ${isWknd ? "weekend" : ""} ${d.getMonth() !== cm ? "out" : ""} ${k === selectedDay ? "selected" : ""} ${k === todayStr ? "today" : ""}`}>
+                              <div className="cal-num-row"><span className="cal-num">{d.getDate()}</span></div>
+                              {ms.slice(0, 2).map((m) => <span key={m.id} className="cal-pill">{fmtTime(m.start_time)} {m.title}</span>)}
+                              {ms.length > 2 && <span className="cal-more">+{ms.length - 2} más</span>}
+                              {ms.length > 0 && <span className="cal-dot" />}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -745,73 +959,195 @@ export function App() {
                   </>
                 )}
 
-                {/* ───── PAYMENTS (inline composer, no popup) ───── */}
+                {/* ───── PAYMENTS (Redesigned Stripe Studio with Live Preview) ───── */}
                 {tab === "payments" && (
                   <>
                     <div className="page-header">
-                      <div><h1 className="page-title">{t.payments}</h1><p className="page-sub">Suscripciones y cobros únicos con Stripe</p></div>
-                      {stripeRev.connected
-                        ? <button className="btn btn-primary" onClick={() => setComposePay(!composePay)}><Plus size={14} /> {t.newPayment}</button>
-                        : <button className="btn btn-primary" onClick={() => setTab("settings")}>Conectar Stripe</button>}
+                      <div><h1 className="page-title">{t.payments}</h1><p className="page-sub">Crea páginas de cobro y suscripciones en Stripe con vista previa en vivo</p></div>
+                      {!stripeRev.connected && (
+                        <button className="btn btn-primary" onClick={() => setTab("settings")}>Conectar Stripe</button>
+                      )}
                     </div>
 
-                    {composePay && (
-                      <form className="composer" onSubmit={createPaymentPage}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                          <div className="composer-title">Crear link de pago</div>
-                          <div className="segmented">
-                            <button type="button" className={payForm.billingType === "subscription" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "subscription" })}>Suscripción</button>
-                            <button type="button" className={payForm.billingType === "one_time" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "one_time" })}>Pago único</button>
+                    {stripeRev.connected && (
+                      <form onSubmit={createPaymentPage} className="pay-studio">
+                        <div className="card card-pad" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                            <span style={{ fontWeight: 600, fontSize: 14 }}>Configurar cobro</span>
+                            <div className="segmented">
+                              <button type="button" className={payForm.billingType === "subscription" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "subscription" })}>Suscripción</button>
+                              <button type="button" className={payForm.billingType === "one_time" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "one_time" })}>Pago único</button>
+                            </div>
                           </div>
-                        </div>
-                        <div className="form-grid">
-                          <div style={{ gridColumn: "1 / -1" }}>
-                            <label className="field-label">Nombre del plan o servicio</label>
-                            <input className="input" required placeholder="Ej. Mantenimiento web mensual" value={payForm.title} onChange={(e) => setPayForm({ ...payForm, title: e.target.value })} />
+
+                          <div>
+                            <label className="field-label">Monto</label>
+                            <div className="amount-box">
+                              <span style={{ fontSize: 22, color: "#8e8e96", fontWeight: 600 }}>$</span>
+                              <input
+                                className="amount-input"
+                                type="number"
+                                step="0.01"
+                                required
+                                placeholder="0.00"
+                                value={payForm.amount}
+                                onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
+                              />
+                              <select
+                                className="select"
+                                style={{ width: 92, height: 30, fontSize: 12 }}
+                                value={payForm.currency}
+                                onChange={(e) => setPayForm({ ...payForm, currency: e.target.value })}
+                              >
+                                {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                              </select>
+                            </div>
                           </div>
-                          <div><label className="field-label">Monto</label>
-                            <input className="input" type="number" step="0.01" required placeholder="0.00" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} /></div>
-                          <div><label className="field-label">Moneda</label>
-                            <select className="select" value={payForm.currency} onChange={(e) => setPayForm({ ...payForm, currency: e.target.value })}>
-                              {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
-                            </select></div>
-                          {payForm.billingType === "subscription" && (
-                            <div><label className="field-label">Se cobra</label>
-                              <select className="select" value={payForm.billingInterval} onChange={(e) => setPayForm({ ...payForm, billingInterval: e.target.value as any })}>
-                                <option value="month">Cada mes</option><option value="year">Cada año</option><option value="week">Cada semana</option>
-                              </select></div>
-                          )}
-                          <div style={{ gridColumn: "1 / -1" }}>
+
+                          <div className="form-grid">
+                            <div>
+                              <label className="field-label">Plan o servicio</label>
+                              <input className="input" required placeholder="Ej. Retainer mensual web" value={payForm.title} onChange={(e) => setPayForm({ ...payForm, title: e.target.value })} />
+                            </div>
+                            {payForm.billingType === "subscription" && (
+                              <div>
+                                <label className="field-label">Frecuencia</label>
+                                <select className="select" value={payForm.billingInterval} onChange={(e) => setPayForm({ ...payForm, billingInterval: e.target.value as any })}>
+                                  <option value="month">Mensual</option>
+                                  <option value="year">Anual</option>
+                                  <option value="week">Semanal</option>
+                                </select>
+                              </div>
+                            )}
+                          </div>
+
+                          <div>
                             <label className="field-label">Descripción (opcional)</label>
-                            <input className="input" placeholder="Se muestra en la página de pago" value={payForm.description} onChange={(e) => setPayForm({ ...payForm, description: e.target.value })} />
+                            <input className="input" placeholder="Detalles que verá tu cliente en Stripe" value={payForm.description} onChange={(e) => setPayForm({ ...payForm, description: e.target.value })} />
                           </div>
                         </div>
-                        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                          <button type="button" className="btn btn-ghost" onClick={() => setComposePay(false)}>Cancelar</button>
-                          <button type="submit" disabled={payLoading} className="btn btn-primary">{payLoading ? "Creando…" : "Generar link"}</button>
+
+                        {/* Right: Live Stripe Checkout Preview */}
+                        <div className="pay-preview">
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <div className="brand-icon">{agencyName.charAt(0).toUpperCase()}</div>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{agencyName}</span>
+                            </div>
+                            <span className="badge">Vista previa</span>
+                          </div>
+
+                          <div style={{ padding: "8px 0" }}>
+                            <div style={{ color: "#8e8e96", fontSize: 12 }}>
+                              {payForm.title || "Nombre del servicio"}
+                            </div>
+                            <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.03em", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
+                              ${(Number(payForm.amount) || 0).toLocaleString()} <span style={{ fontSize: 14, color: "#8e8e96", fontWeight: 500 }}>{payForm.currency}</span>
+                            </div>
+                            <div style={{ fontSize: 12, color: "#8e8e96", marginTop: 2 }}>
+                              {payForm.billingType === "subscription"
+                                ? `Se cobra ${payForm.billingInterval === "month" ? "cada mes" : payForm.billingInterval === "year" ? "cada año" : "cada semana"}`
+                                : "Pago único"}
+                            </div>
+                            {payForm.description && (
+                              <div style={{ fontSize: 12, color: "#a4a4ac", marginTop: 10 }}>{payForm.description}</div>
+                            )}
+                          </div>
+
+                          <div className="pay-preview-btn">Pagar con tarjeta / Apple Pay</div>
+
+                          <button type="submit" disabled={payLoading} className="btn btn-primary" style={{ height: 38, width: "100%" }}>
+                            {payLoading ? "Generando en Stripe…" : "Generar link de pago"}
+                          </button>
                         </div>
                       </form>
                     )}
 
-                    <div className="card">
-                      {paymentLinks.length === 0 && <div className="empty">{t.emptyPayments}</div>}
-                      {paymentLinks.map((pl) => (
-                        <div key={pl.id} className="row-item" style={{ flexWrap: "wrap" }}>
-                          <div>
-                            <div style={{ fontWeight: 500, textDecoration: pl.is_active ? "none" : "line-through", color: pl.is_active ? "#fff" : "#8e8e96" }}>{pl.title}</div>
-                            <div style={{ fontSize: 11, color: "#8e8e96" }}>${Number(pl.amount).toLocaleString()} {pl.currency} · {pl.billing_type === "subscription" ? `cada ${pl.billing_interval === "month" ? "mes" : pl.billing_interval === "year" ? "año" : "semana"}` : "pago único"}</div>
+                    <div>
+                      <div className="section-title">Links activos ({paymentLinks.length})</div>
+                      <div className="card">
+                        {paymentLinks.length === 0 && <div className="empty">{t.emptyPayments}</div>}
+                        {paymentLinks.map((pl) => (
+                          <div key={pl.id} className="row-item" style={{ flexWrap: "wrap" }}>
+                            <div>
+                              <div style={{ fontWeight: 500, textDecoration: pl.is_active ? "none" : "line-through", color: pl.is_active ? "#fff" : "#8e8e96" }}>{pl.title}</div>
+                              <div style={{ fontSize: 11, color: "#8e8e96" }}>${Number(pl.amount).toLocaleString()} {pl.currency} · {pl.billing_type === "subscription" ? `cada ${pl.billing_interval === "month" ? "mes" : pl.billing_interval === "year" ? "año" : "semana"}` : "pago único"}</div>
+                            </div>
+                            <div style={{ display: "flex", gap: 4 }}>
+                              <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(pl.url); notify("Link copiado"); }}><Copy size={12} /> Copiar</button>
+                              <a className="btn btn-sm" href={pl.url} target="_blank" rel="noreferrer"><ExternalLink size={12} /></a>
+                              <button className="btn btn-sm" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, pl.is_active ? "deactivate" : "activate"); loadAll(); }}>{pl.is_active ? "Pausar" : "Activar"}</button>
+                              <button className="btn btn-sm btn-ghost" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, "delete"); notify("Link eliminado"); loadAll(); }}><Trash2 size={13} color="#ff5a52" /></button>
+                            </div>
                           </div>
-                          <div style={{ display: "flex", gap: 4 }}>
-                            <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(pl.url); notify("Link copiado"); }}><Copy size={12} /> Copiar</button>
-                            <a className="btn btn-sm" href={pl.url} target="_blank" rel="noreferrer"><ExternalLink size={12} /></a>
-                            <button className="btn btn-sm" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, pl.is_active ? "deactivate" : "activate"); loadAll(); }}>{pl.is_active ? "Pausar" : "Activar"}</button>
-                            <button className="btn btn-sm btn-ghost" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, "delete"); notify("Link eliminado"); loadAll(); }}><Trash2 size={13} color="#ff5a52" /></button>
-                          </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   </>
                 )}
+
+                {/* ───── QUOTES / COTIZADOR ───── */}
+                {tab === "quotes" && (() => {
+                  const sub = quoteItems.reduce((s, it) => s + it.qty * it.price, 0);
+                  const iva = quoteTax ? sub * 0.16 : 0;
+                  const total = sub + iva;
+                  return (
+                    <>
+                      <div className="page-header">
+                        <div><h1 className="page-title">{t.quotes}</h1><p className="page-sub">Calcula propuestas rápidas y conviértelas en Nota o Link de Stripe</p></div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button className="btn" onClick={saveQuoteAsNote}>Guardar en Notas</button>
+                          <button className="btn btn-primary" onClick={quoteToStripeLink}>Crear link de pago</button>
+                        </div>
+                      </div>
+
+                      <div className="card card-pad" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                        <div className="form-grid">
+                          <div>
+                            <label className="field-label">Cliente / Proyecto</label>
+                            <input className="input" placeholder="Ej. Landing page para Acme" value={quoteClient} onChange={(e) => setQuoteClient(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="field-label">Moneda</label>
+                            <div className="segmented" style={{ height: 34 }}>
+                              {(["MXN", "USD"] as const).map((c) => (
+                                <button key={c} type="button" className={quoteCurrency === c ? "active" : ""} onClick={() => setQuoteCurrency(c)}>{c}</button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <label className="field-label">IVA (16%)</label>
+                            <button type="button" className={`btn ${quoteTax ? "btn-primary" : ""}`} onClick={() => setQuoteTax((x) => !x)}>
+                              {quoteTax ? "Con IVA 16%" : "Sin IVA"}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+                          {quoteItems.map((it, idx) => (
+                            <div key={it.id} style={{ display: "grid", gridTemplateColumns: "1fr 76px 120px 32px", gap: 8, alignItems: "center" }}>
+                              <input className="input" placeholder="Concepto" value={it.desc} onChange={(e) => setQuoteItems((p) => p.map((x, i) => i === idx ? { ...x, desc: e.target.value } : x))} />
+                              <input className="input" type="number" min={1} value={it.qty} onChange={(e) => setQuoteItems((p) => p.map((x, i) => i === idx ? { ...x, qty: Number(e.target.value) || 1 } : x))} />
+                              <input className="input" type="number" value={it.price} onChange={(e) => setQuoteItems((p) => p.map((x, i) => i === idx ? { ...x, price: Number(e.target.value) || 0 } : x))} />
+                              <button className="btn btn-ghost icon-btn" onClick={() => setQuoteItems((p) => p.filter((_, i) => i !== idx))}><Trash2 size={13} color="#ff5a52" /></button>
+                            </div>
+                          ))}
+                          <div>
+                            <button className="btn btn-sm" onClick={() => setQuoteItems((p) => [...p, { id: crypto.randomUUID(), desc: "", qty: 1, price: 0 }])}>
+                              <Plus size={12} /> Agregar concepto
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, fontVariantNumeric: "tabular-nums" }}>
+                          <div style={{ color: "#8e8e96" }}>Subtotal: ${sub.toLocaleString()} {quoteCurrency}</div>
+                          {quoteTax && <div style={{ color: "#8e8e96" }}>IVA (16%): ${iva.toLocaleString()} {quoteCurrency}</div>}
+                          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>Total: ${total.toLocaleString()} {quoteCurrency}</div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {/* ───── TASKS ───── */}
                 {tab === "tasks" && (
