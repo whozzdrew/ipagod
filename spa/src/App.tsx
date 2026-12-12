@@ -3,7 +3,7 @@ import {
   LayoutGrid, Users, Calendar, Briefcase, CreditCard, CheckSquare, FileText, Settings,
   Plus, Trash2, Copy, ExternalLink, CheckCircle2, Circle, LogOut, X, RefreshCw,
   ChevronLeft, ChevronRight, Bell, BellOff, Pin, ArrowLeft, Search,
-  Sparkles, Send, Calculator, Play, Pause, RotateCcw,
+  MessageSquare, Send, Receipt, Printer, Play, Pause, RotateCcw,
 } from "lucide-react";
 import {
   supabase, sha256, LEAD_STAGES, CURRENCIES, PAYMENT_STATUSES,
@@ -12,28 +12,28 @@ import {
 } from "./supabase";
 import { sendAssistantMessage, type ChatMessage } from "./ai";
 
-type TabId = "overview" | "assistant" | "leads" | "meetings" | "notes" | "clients" | "payments" | "quotes" | "tasks" | "settings";
+type TabId = "overview" | "assistant" | "leads" | "meetings" | "notes" | "clients" | "payments" | "invoices" | "tasks" | "settings";
 type Locale = "es" | "en";
 
 const DICT = {
   es: {
-    overview: "Resumen", assistant: "Asistente AI", leads: "Prospectos", meetings: "Calendario", notes: "Notas",
-    clients: "Clientes", payments: "Pagos", quotes: "Cotizador", tasks: "Tareas", settings: "Ajustes",
+    overview: "Resumen", assistant: "Asistente", leads: "Prospectos", meetings: "Calendario", notes: "Notas",
+    clients: "Clientes", payments: "Pagos", invoices: "Facturas", tasks: "Tareas", settings: "Ajustes",
     newLead: "Nuevo prospecto", newMeeting: "Agendar", newClient: "Nuevo cliente",
-    newPayment: "Nuevo link", newNote: "Nueva nota", signIn: "Iniciar sesión",
+    newPayment: "Nuevo link", newInvoice: "Nueva factura", newNote: "Nueva nota", signIn: "Iniciar sesión",
     createAcc: "Crear cuenta", signOut: "Salir", emptyLeads: "Aún no hay prospectos.",
     emptyMeetings: "Sin reuniones este día.", emptyClients: "Aún no hay clientes.",
-    emptyPayments: "No hay links de pago.", emptyTasks: "No hay tareas.", emptyNotes: "Sin notas",
+    emptyPayments: "No hay links de pago.", emptyInvoices: "Aún no hay facturas.", emptyTasks: "No hay tareas.", emptyNotes: "Sin notas",
     today: "Hoy", remindersOn: "Recordatorios", remindersOff: "Recordatorios",
   },
   en: {
-    overview: "Overview", assistant: "AI Assistant", leads: "Leads", meetings: "Calendar", notes: "Notes",
-    clients: "Clients", payments: "Payments", quotes: "Quotes", tasks: "Tasks", settings: "Settings",
+    overview: "Overview", assistant: "Assistant", leads: "Leads", meetings: "Calendar", notes: "Notes",
+    clients: "Clients", payments: "Payments", invoices: "Invoices", tasks: "Tasks", settings: "Settings",
     newLead: "New lead", newMeeting: "Schedule", newClient: "New client",
-    newPayment: "New link", newNote: "New note", signIn: "Sign in",
+    newPayment: "New link", newInvoice: "New invoice", newNote: "New note", signIn: "Sign in",
     createAcc: "Create account", signOut: "Sign out", emptyLeads: "No leads yet.",
     emptyMeetings: "No meetings this day.", emptyClients: "No clients yet.",
-    emptyPayments: "No payment links.", emptyTasks: "No tasks.", emptyNotes: "No notes",
+    emptyPayments: "No payment links.", emptyInvoices: "No invoices yet.", emptyTasks: "No tasks.", emptyNotes: "No notes",
     today: "Today", remindersOn: "Reminders", remindersOff: "Reminders",
   },
 } as const;
@@ -52,7 +52,13 @@ function syncNativeReminders(enabled: boolean, minutesBefore: number, meetings: 
     .filter((m) => m.status === "scheduled" || m.status === "rescheduled")
     .map((m) => ({ id: m.id, title: m.title, start_time: m.start_time }));
   try {
-    window.webkit?.messageHandlers?.notifications?.postMessage({ enabled, minutesBefore, meetings: upcoming });
+    window.webkit?.messageHandlers?.notifications?.postMessage({ action: "sync", enabled, minutesBefore, meetings: upcoming });
+  } catch { /* not in WKWebView */ }
+}
+
+function sendTestNativeNotification() {
+  try {
+    window.webkit?.messageHandlers?.notifications?.postMessage({ action: "test" });
   } catch { /* not in WKWebView */ }
 }
 
@@ -95,12 +101,13 @@ export function App() {
   const [remindersEnabled, setRemindersEnabled] = useState<boolean>(() => localStorage.getItem("atelier_reminders_on") !== "false");
   const [reminderMinutes, setReminderMinutes] = useState<number>(() => Number(localStorage.getItem("atelier_reminders_min") || "15"));
 
-  const [agencyName, setAgencyName] = useState("My Agency");
+  const [agencyName, setAgencyName] = useState("Folio");
   const [leads, setLeads] = useState<any[]>([]);
   const [meetings, setMeetings] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [tasks, setTasks] = useState<any[]>([]);
   const [notes, setNotes] = useState<NoteRow[]>([]);
+  const [invoices, setInvoices] = useState<any[]>([]);
   const [leadNotes, setLeadNotes] = useState<any[]>([]);
   const [paymentLinks, setPaymentLinks] = useState<any[]>([]);
   const [stripeRev, setStripeRev] = useState<any>({
@@ -150,12 +157,17 @@ export function App() {
   const [chatLoading, setChatLoading] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Quotes / Cotizador state
-  const [quoteClient, setQuoteClient] = useState("");
-  const [quoteCurrency, setQuoteCurrency] = useState<"MXN" | "USD">("MXN");
-  const [quoteTax, setQuoteTax] = useState(true);
-  const [quoteItems, setQuoteItems] = useState<Array<{ id: string; desc: string; qty: number; price: number }>>([
-    { id: "1", desc: "Diseño y desarrollo web", qty: 1, price: 15000 },
+  // Invoices state
+  const [composeInvoice, setComposeInvoice] = useState(false);
+  const [invClient, setInvClient] = useState("");
+  const [invEmail, setInvEmail] = useState("");
+  const [invTaxId, setInvTaxId] = useState("");
+  const [invDue, setInvDue] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  const [invCurrency, setInvCurrency] = useState<"MXN" | "USD" | "EUR">("MXN");
+  const [invTax, setInvTax] = useState(true);
+  const [invNotes, setInvNotes] = useState("");
+  const [invItems, setInvItems] = useState<Array<{ id: string; desc: string; qty: number; price: number }>>([
+    { id: "1", desc: "", qty: 1, price: 0 },
   ]);
 
   // Sidebar Work Timer state
@@ -185,13 +197,14 @@ export function App() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [sRes, lRes, mRes, cRes, tRes, nRes, plRes, lnRes, stRev] = await Promise.all([
+    const [sRes, lRes, mRes, cRes, tRes, nRes, invRes, plRes, lnRes, stRev] = await Promise.all([
       supabase.from("agency_settings").select("*").limit(1).maybeSingle(),
       supabase.from("leads").select("*").order("created_at", { ascending: false }),
       supabase.from("meetings").select("*").order("start_time", { ascending: true }),
       supabase.from("clients").select("*").order("created_at", { ascending: false }),
       supabase.from("tasks").select("*").order("created_at", { ascending: false }),
       supabase.from("agency_notes").select("*").order("is_pinned", { ascending: false }).order("updated_at", { ascending: false }),
+      supabase.from("invoices").select("*").order("created_at", { ascending: false }),
       supabase.from("payment_links").select("*").order("created_at", { ascending: false }),
       supabase.from("notes").select("*").not("lead_id", "is", null).order("created_at", { ascending: false }),
       fetchStripeRevenue(),
@@ -199,7 +212,7 @@ export function App() {
     if (sRes.data?.agency_name) { setAgencyName(sRes.data.agency_name); setAgencyNameDraft(sRes.data.agency_name); }
     const mtgs = mRes.data || [];
     setLeads(lRes.data || []); setMeetings(mtgs); setClients(cRes.data || []); setTasks(tRes.data || []);
-    setNotes((nRes.data as NoteRow[]) || []); setPaymentLinks(plRes.data || []); setLeadNotes(lnRes.data || []);
+    setNotes((nRes.data as NoteRow[]) || []); setInvoices(invRes.data || []); setPaymentLinks(plRes.data || []); setLeadNotes(lnRes.data || []);
     setStripeRev(stRev);
     syncNativeReminders(remindersEnabled, reminderMinutes, mtgs);
   }, [remindersEnabled, reminderMinutes]);
@@ -414,43 +427,107 @@ export function App() {
     }
   }
 
-  async function saveQuoteAsNote() {
-    const sub = quoteItems.reduce((s, it) => s + it.qty * it.price, 0);
-    const iva = quoteTax ? sub * 0.16 : 0;
-    const total = sub + iva;
-    const lines = [
-      `Cliente: ${quoteClient || "Por definir"}`,
-      `Moneda: ${quoteCurrency}`,
-      "",
-      ...quoteItems.map((it) => `• ${it.desc} (${it.qty} × $${it.price.toLocaleString()}) = $${(it.qty * it.price).toLocaleString()}`),
-      "",
-      `Subtotal: $${sub.toLocaleString()} ${quoteCurrency}`,
-      ...(quoteTax ? [`IVA (16%): $${iva.toLocaleString()} ${quoteCurrency}`] : []),
-      `TOTAL: $${total.toLocaleString()} ${quoteCurrency}`,
-    ].join("\n");
-    await supabase.from("agency_notes").insert({
-      title: `Cotización — ${quoteClient || "Proyecto"}`,
-      content: lines,
-      is_pinned: false,
+  async function createInvoice(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanItems = invItems.filter((it) => it.desc.trim() || it.price > 0);
+    if (cleanItems.length === 0) { notify("Agrega al menos un concepto"); return; }
+    const subtotal = cleanItems.reduce((s, it) => s + (Number(it.qty) || 1) * (Number(it.price) || 0), 0);
+    const taxRate = invTax ? 16 : 0;
+    const taxAmount = Math.round(subtotal * (taxRate / 100) * 100) / 100;
+    const total = Math.round((subtotal + taxAmount) * 100) / 100;
+    const num = `FOL-${String(invoices.length + 1).padStart(4, "0")}`;
+    const { error } = await supabase.from("invoices").insert({
+      invoice_number: num,
+      client_name: invClient.trim() || "Cliente",
+      client_email: invEmail.trim() || null,
+      client_tax_id: invTaxId.trim() || null,
+      currency: invCurrency,
+      items: cleanItems.map((it) => ({ desc: it.desc.trim() || "Servicio", qty: Number(it.qty) || 1, price: Number(it.price) || 0 })),
+      subtotal,
+      tax_rate: taxRate,
+      tax_amount: taxAmount,
+      total,
+      status: "Borrador",
+      due_date: invDue || null,
+      notes: invNotes.trim() || null,
     });
-    notify("Cotización guardada en Notas");
+    if (error) { notify(error.message); return; }
+    setComposeInvoice(false);
+    setInvClient(""); setInvEmail(""); setInvTaxId(""); setInvNotes("");
+    setInvItems([{ id: crypto.randomUUID(), desc: "", qty: 1, price: 0 }]);
+    notify(`Factura ${num} creada`);
     loadAll();
   }
 
-  async function quoteToStripeLink() {
-    const sub = quoteItems.reduce((s, it) => s + it.qty * it.price, 0);
-    const total = Math.round((quoteTax ? sub * 1.16 : sub) * 100) / 100;
-    if (total <= 0) return;
+  async function updateInvoiceStatus(id: string, status: string) {
+    await supabase.from("invoices").update({ status }).eq("id", id);
+    setInvoices((prev) => prev.map((inv) => (inv.id === id ? { ...inv, status } : inv)));
+  }
+
+  async function deleteInvoice(id: string) {
+    await supabase.from("invoices").delete().eq("id", id);
+    notify("Factura eliminada");
+    loadAll();
+  }
+
+  function printInvoice(inv: any) {
+    const items: Array<{ desc: string; qty: number; price: number }> = Array.isArray(inv.items) ? inv.items : [];
+    const html = `<!doctype html><html><head><meta charset="utf-8"/><title>${inv.invoice_number}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; color: #111; max-width: 720px; margin: 40px auto; padding: 0 24px; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e5e5e7; padding-bottom: 20px; margin-bottom: 24px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  .muted { color: #666; font-size: 13px; margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; margin: 24px 0; }
+  th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #666; border-bottom: 1px solid #e5e5e7; padding: 8px 0; }
+  td { padding: 10px 0; border-bottom: 1px solid #f0f0f2; font-size: 14px; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .totals { margin-left: auto; width: 260px; font-size: 14px; }
+  .totals div { display: flex; justify-content: space-between; padding: 5px 0; }
+  .totals .grand { font-size: 18px; font-weight: 700; border-top: 1px solid #111; padding-top: 10px; margin-top: 6px; }
+  @media print { .no-print { display: none; } }
+</style></head><body>
+  <div class="top">
+    <div><h1>${agencyName}</h1><div class="muted">Factura ${inv.invoice_number}</div></div>
+    <div style="text-align:right">
+      <div style="font-weight:600">${inv.client_name}</div>
+      ${inv.client_email ? `<div class="muted">${inv.client_email}</div>` : ""}
+      ${inv.client_tax_id ? `<div class="muted">RFC / Tax ID: ${inv.client_tax_id}</div>` : ""}
+      <div class="muted">Fecha: ${new Date(inv.created_at).toLocaleDateString()}</div>
+      ${inv.due_date ? `<div class="muted">Vence: ${inv.due_date}</div>` : ""}
+    </div>
+  </div>
+  <table>
+    <thead><tr><th>Concepto</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">Importe</th></tr></thead>
+    <tbody>
+      ${items.map((it) => `<tr><td>${it.desc}</td><td class="num">${it.qty}</td><td class="num">$${Number(it.price).toLocaleString()}</td><td class="num">$${(Number(it.qty) * Number(it.price)).toLocaleString()}</td></tr>`).join("")}
+    </tbody>
+  </table>
+  <div class="totals">
+    <div><span>Subtotal</span><span>$${Number(inv.subtotal).toLocaleString()} ${inv.currency}</span></div>
+    ${Number(inv.tax_rate) > 0 ? `<div><span>IVA (${inv.tax_rate}%)</span><span>$${Number(inv.tax_amount).toLocaleString()} ${inv.currency}</span></div>` : ""}
+    <div class="grand"><span>Total</span><span>$${Number(inv.total).toLocaleString()} ${inv.currency}</span></div>
+  </div>
+  ${inv.notes ? `<p class="muted" style="margin-top:32px">${inv.notes}</p>` : ""}
+  <div class="no-print" style="margin-top:32px"><button onclick="window.print()" style="padding:8px 16px;font-size:14px;cursor:pointer">Imprimir / Guardar PDF</button></div>
+</body></html>`;
+    const w = window.open("", "_blank");
+    if (w) { w.document.write(html); w.document.close(); setTimeout(() => w.print(), 250); }
+    else { notify("No se pudo abrir vista de impresión"); }
+  }
+
+  function invoiceToStripeLink(inv: any) {
     setPayForm({
-      title: `Proyecto — ${quoteClient || "Cliente"}`,
-      description: quoteItems.map((i) => i.desc).join(", ").slice(0, 140),
-      amount: String(total),
-      currency: quoteCurrency,
+      title: `Factura ${inv.invoice_number} — ${inv.client_name}`,
+      description: (Array.isArray(inv.items) ? inv.items.map((i: any) => i.desc).join(", ") : "").slice(0, 140),
+      amount: String(inv.total),
+      currency: inv.currency || "MXN",
       billingType: "one_time",
       billingInterval: "month",
     });
+    setComposePay(true);
     setTab("payments");
-    notify("Monto cargado en Pagos — dale Generar Link");
+    notify("Factura cargada en Pagos");
   }
 
   // ── Auth screen
@@ -461,7 +538,7 @@ export function App() {
       <div style={{ minHeight: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
         <div style={{ width: "100%", maxWidth: 340 }}>
           <div style={{ textAlign: "center", marginBottom: 26 }}>
-            <div className="brand-icon" style={{ width: 46, height: 46, borderRadius: 13, fontSize: 19, margin: "0 auto 14px" }}>A</div>
+            <img src="./logo.png" className="brand-img" style={{ width: 52, height: 52, borderRadius: 14, margin: "0 auto 14px", display: "block" }} alt="Folio" />
             <h1 style={{ fontSize: 21, fontWeight: 650, letterSpacing: "-0.02em" }}>{authMode === "register" ? t.createAcc : t.signIn}</h1>
             <p style={{ color: "#8e8e96", marginTop: 5 }}>Tu información sincronizada en todos tus dispositivos.</p>
           </div>
@@ -513,17 +590,17 @@ export function App() {
 
   const navItems: Array<{ id: TabId; label: string; icon: any }> = [
     { id: "overview", label: t.overview, icon: LayoutGrid },
-    { id: "assistant", label: t.assistant, icon: Sparkles },
+    { id: "assistant", label: t.assistant, icon: MessageSquare },
     { id: "leads", label: t.leads, icon: Users },
     { id: "meetings", label: t.meetings, icon: Calendar },
     { id: "notes", label: t.notes, icon: FileText },
     { id: "clients", label: t.clients, icon: Briefcase },
     { id: "payments", label: t.payments, icon: CreditCard },
-    { id: "quotes", label: t.quotes, icon: Calculator },
+    { id: "invoices", label: t.invoices, icon: Receipt },
     { id: "tasks", label: t.tasks, icon: CheckSquare },
     { id: "settings", label: t.settings, icon: Settings },
   ];
-  const mobileTabs: TabId[] = ["overview", "assistant", "leads", "meetings", "notes", "payments"];
+  const mobileTabs: TabId[] = ["overview", "assistant", "leads", "meetings", "invoices", "payments"];
   const timerFormatted = `${pad(Math.floor(timerSec / 3600))}:${pad(Math.floor((timerSec % 3600) / 60))}:${pad(timerSec % 60)}`;
 
   const noteRow = (n: NoteRow) => (
@@ -542,7 +619,7 @@ export function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <div className="brand-icon">{agencyName.charAt(0).toUpperCase()}</div>
+          <img src="./logo.png" className="brand-img" alt="Folio" />
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{agencyName}</span>
         </div>
         <nav className="nav-list">
@@ -590,28 +667,22 @@ export function App() {
       <div className="main-wrap">
         <header className="mobile-header">
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
-            <div className="brand-icon">{agencyName.charAt(0).toUpperCase()}</div><span>{agencyName}</span>
+            <img src="./logo.png" className="brand-img" alt="Folio" /><span>{agencyName}</span>
           </div>
           <div style={{ display: "flex", gap: 4 }}>
-            <button className="btn btn-sm btn-ghost" onClick={() => setTab("tasks")}><CheckSquare size={15} /></button>
-            <button className="btn btn-sm btn-ghost" onClick={() => loadAll()}><RefreshCw size={15} /></button>
-            <button className="btn btn-sm btn-ghost" onClick={() => setTab("settings")}><Settings size={15} /></button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setTab("notes")} title={t.notes}><FileText size={15} /></button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setTab("tasks")} title={t.tasks}><CheckSquare size={15} /></button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setTab("settings")} title={t.settings}><Settings size={15} /></button>
           </div>
         </header>
 
         <div className="content-row">
           <div className={`main-scroll ${tab === "notes" || tab === "assistant" ? "flush" : ""}`}>
-            {/* ───── AI ASSISTANT (NVIDIA NIM) ───── */}
+            {/* ───── AI ASSISTANT (Minimal, zero AI slop) ───── */}
             {tab === "assistant" ? (
               <div className="chat-shell">
                 <div className="chat-head">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <div className="brand-icon" style={{ background: "linear-gradient(135deg,#0a84ff,#635bff)" }}><Sparkles size={13} /></div>
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 14 }}>{t.assistant}</div>
-                      <div style={{ fontSize: 11, color: "#8e8e96" }}>NVIDIA Nemotron · Puede crear notas, agendar reuniones, prospectos, tareas y links</div>
-                    </div>
-                  </div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>{t.assistant}</div>
                   {chatMessages.length > 0 && (
                     <button className="btn btn-sm btn-ghost" onClick={() => setChatMessages([])}>Limpiar</button>
                   )}
@@ -619,33 +690,18 @@ export function App() {
 
                 <div className="chat-messages">
                   {chatMessages.length === 0 ? (
-                    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", paddingTop: 40 }}>
-                      <div className="brand-icon" style={{ width: 44, height: 44, borderRadius: 12, background: "linear-gradient(135deg,#0a84ff,#635bff)", marginBottom: 14 }}>
-                        <Sparkles size={20} />
-                      </div>
-                      <div style={{ fontSize: 18, fontWeight: 650 }}>¿Qué hacemos hoy, {user.name.split(" ")[0]}?</div>
-                      <p style={{ color: "#8e8e96", marginTop: 4, maxWidth: 380 }}>Pídeme agregar notas, agendar reuniones a cualquier hora, crear prospectos o generar un link de pago.</p>
-                      <div className="chat-prompts">
-                        {[
-                          "Agrega una nota llamada Ideas Q1 con 3 estrategias para conseguir clientes",
-                          "Agenda una reunión mañana a las 4:00 PM con Carlos de TechMX",
-                          "Crea una tarea: enviar propuesta y revisar Stripe",
-                          "Dame un resumen rápido de mi agencia hoy",
-                        ].map((prompt) => (
-                          <button key={prompt} className="chat-prompt-btn" onClick={() => handleSendChat(prompt)}>
-                            {prompt}
-                          </button>
-                        ))}
-                      </div>
+                    <div style={{ marginTop: "auto", marginBottom: "auto", color: "#8e8e96", fontSize: 13 }}>
+                      Escribe lo que necesitas hacer en {agencyName}: crear una nota, agendar una reunión, agregar un prospecto o una tarea.
                     </div>
                   ) : (
                     chatMessages.map((msg) => (
-                      <div key={msg.id} className={`chat-bubble ${msg.role}`}>
-                        <div>{msg.content}</div>
+                      <div key={msg.id} className={`chat-msg ${msg.role}`}>
+                        <div className="chat-role">{msg.role === "user" ? user.name.split(" ")[0] : agencyName}</div>
+                        <div className="chat-text">{msg.content}</div>
                         {msg.actions && msg.actions.length > 0 && (
                           <div className="chat-actions-list">
                             {msg.actions.map((a, idx) => (
-                              <span key={idx} className="chat-action-pill">✓ {a}</span>
+                              <div key={idx} className="chat-action-line">✓ {a}</div>
                             ))}
                           </div>
                         )}
@@ -653,7 +709,10 @@ export function App() {
                     ))
                   )}
                   {chatLoading && (
-                    <div className="chat-bubble assistant" style={{ color: "#8e8e96" }}>Pensando y ejecutando…</div>
+                    <div className="chat-msg assistant">
+                      <div className="chat-role">{agencyName}</div>
+                      <div className="chat-text" style={{ color: "#8e8e96" }}>Escribiendo…</div>
+                    </div>
                   )}
                   <div ref={chatEndRef} />
                 </div>
@@ -662,13 +721,12 @@ export function App() {
                   <div className="chat-input-inner">
                     <input
                       className="input"
-                      style={{ height: 40, borderRadius: 10 }}
-                      placeholder="Ej: Ponme una reunión el viernes a las 11am con Ana y agrega una nota…"
+                      placeholder="Escribe una instrucción…"
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
                     />
-                    <button type="submit" disabled={chatLoading || !chatInput.trim()} className="btn btn-primary" style={{ height: 40, padding: "0 16px" }}>
-                      <Send size={15} />
+                    <button type="submit" disabled={chatLoading || !chatInput.trim()} className="btn btn-primary">
+                      <Send size={14} />
                     </button>
                   </div>
                 </form>
@@ -882,9 +940,12 @@ export function App() {
                           {remindersEnabled ? <Bell size={13} /> : <BellOff size={13} />} {remindersEnabled ? "Recordatorios on" : "Recordatorios off"}
                         </button>
                         {remindersEnabled && (
-                          <select className="select" style={{ width: 118, height: 27, fontSize: 12 }} value={reminderMinutes} onChange={(e) => toggleReminders(true, Number(e.target.value))}>
-                            <option value={15}>15 min antes</option><option value={30}>30 min antes</option><option value={60}>1 hora antes</option>
-                          </select>
+                          <>
+                            <select className="select" style={{ width: 118, height: 27, fontSize: 12 }} value={reminderMinutes} onChange={(e) => toggleReminders(true, Number(e.target.value))}>
+                              <option value={15}>15 min antes</option><option value={30}>30 min antes</option><option value={60}>1 hora antes</option>
+                            </select>
+                            <button className="btn btn-sm" onClick={() => { sendTestNativeNotification(); notify("Notificación de prueba en 2s"); }}>Probar</button>
+                          </>
                         )}
                         <div className="segmented">
                           <button onClick={() => setCalMonth(new Date(cy, cm - 1, 1))}><ChevronLeft size={14} /></button>
@@ -959,191 +1020,200 @@ export function App() {
                   </>
                 )}
 
-                {/* ───── PAYMENTS (Redesigned Stripe Studio with Live Preview) ───── */}
+                {/* ───── PAYMENTS (Clean minimal, zero AI slop) ───── */}
                 {tab === "payments" && (
                   <>
                     <div className="page-header">
-                      <div><h1 className="page-title">{t.payments}</h1><p className="page-sub">Crea páginas de cobro y suscripciones en Stripe con vista previa en vivo</p></div>
-                      {!stripeRev.connected && (
+                      <div><h1 className="page-title">{t.payments}</h1><p className="page-sub">{paymentLinks.length} links en Stripe</p></div>
+                      {stripeRev.connected ? (
+                        <button className="btn btn-primary" onClick={() => setComposePay(!composePay)}><Plus size={14} /> Nuevo link</button>
+                      ) : (
                         <button className="btn btn-primary" onClick={() => setTab("settings")}>Conectar Stripe</button>
                       )}
                     </div>
 
-                    {stripeRev.connected && (
-                      <form onSubmit={createPaymentPage} className="pay-studio">
-                        <div className="card card-pad" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                            <span style={{ fontWeight: 600, fontSize: 14 }}>Configurar cobro</span>
-                            <div className="segmented">
-                              <button type="button" className={payForm.billingType === "subscription" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "subscription" })}>Suscripción</button>
-                              <button type="button" className={payForm.billingType === "one_time" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "one_time" })}>Pago único</button>
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="field-label">Monto</label>
-                            <div className="amount-box">
-                              <span style={{ fontSize: 22, color: "#8e8e96", fontWeight: 600 }}>$</span>
-                              <input
-                                className="amount-input"
-                                type="number"
-                                step="0.01"
-                                required
-                                placeholder="0.00"
-                                value={payForm.amount}
-                                onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
-                              />
-                              <select
-                                className="select"
-                                style={{ width: 92, height: 30, fontSize: 12 }}
-                                value={payForm.currency}
-                                onChange={(e) => setPayForm({ ...payForm, currency: e.target.value })}
-                              >
-                                {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
-                              </select>
-                            </div>
-                          </div>
-
-                          <div className="form-grid">
-                            <div>
-                              <label className="field-label">Plan o servicio</label>
-                              <input className="input" required placeholder="Ej. Retainer mensual web" value={payForm.title} onChange={(e) => setPayForm({ ...payForm, title: e.target.value })} />
-                            </div>
-                            {payForm.billingType === "subscription" && (
-                              <div>
-                                <label className="field-label">Frecuencia</label>
-                                <select className="select" value={payForm.billingInterval} onChange={(e) => setPayForm({ ...payForm, billingInterval: e.target.value as any })}>
-                                  <option value="month">Mensual</option>
-                                  <option value="year">Anual</option>
-                                  <option value="week">Semanal</option>
-                                </select>
-                              </div>
-                            )}
-                          </div>
-
-                          <div>
-                            <label className="field-label">Descripción (opcional)</label>
-                            <input className="input" placeholder="Detalles que verá tu cliente en Stripe" value={payForm.description} onChange={(e) => setPayForm({ ...payForm, description: e.target.value })} />
+                    {stripeRev.connected && composePay && (
+                      <form onSubmit={createPaymentPage} className="pay-form">
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                          <span style={{ fontWeight: 600, fontSize: 13 }}>Nuevo link de pago</span>
+                          <div className="segmented">
+                            <button type="button" className={payForm.billingType === "subscription" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "subscription" })}>Suscripción</button>
+                            <button type="button" className={payForm.billingType === "one_time" ? "active" : ""} onClick={() => setPayForm({ ...payForm, billingType: "one_time" })}>Pago único</button>
                           </div>
                         </div>
 
-                        {/* Right: Live Stripe Checkout Preview */}
-                        <div className="pay-preview">
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <div className="brand-icon">{agencyName.charAt(0).toUpperCase()}</div>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{agencyName}</span>
-                            </div>
-                            <span className="badge">Vista previa</span>
+                        <div className="form-grid">
+                          <div>
+                            <label className="field-label">Concepto</label>
+                            <input className="input" required placeholder="Ej. Retainer mensual" value={payForm.title} onChange={(e) => setPayForm({ ...payForm, title: e.target.value })} />
                           </div>
-
-                          <div style={{ padding: "8px 0" }}>
-                            <div style={{ color: "#8e8e96", fontSize: 12 }}>
-                              {payForm.title || "Nombre del servicio"}
-                            </div>
-                            <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.03em", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
-                              ${(Number(payForm.amount) || 0).toLocaleString()} <span style={{ fontSize: 14, color: "#8e8e96", fontWeight: 500 }}>{payForm.currency}</span>
-                            </div>
-                            <div style={{ fontSize: 12, color: "#8e8e96", marginTop: 2 }}>
-                              {payForm.billingType === "subscription"
-                                ? `Se cobra ${payForm.billingInterval === "month" ? "cada mes" : payForm.billingInterval === "year" ? "cada año" : "cada semana"}`
-                                : "Pago único"}
-                            </div>
-                            {payForm.description && (
-                              <div style={{ fontSize: 12, color: "#a4a4ac", marginTop: 10 }}>{payForm.description}</div>
-                            )}
+                          <div>
+                            <label className="field-label">Monto</label>
+                            <input className="input" type="number" step="0.01" required placeholder="0.00" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} />
                           </div>
+                          <div>
+                            <label className="field-label">Moneda</label>
+                            <select className="select" value={payForm.currency} onChange={(e) => setPayForm({ ...payForm, currency: e.target.value })}>
+                              {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                            </select>
+                          </div>
+                          {payForm.billingType === "subscription" && (
+                            <div>
+                              <label className="field-label">Frecuencia</label>
+                              <select className="select" value={payForm.billingInterval} onChange={(e) => setPayForm({ ...payForm, billingInterval: e.target.value as any })}>
+                                <option value="month">Mensual</option>
+                                <option value="year">Anual</option>
+                                <option value="week">Semanal</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
 
-                          <div className="pay-preview-btn">Pagar con tarjeta / Apple Pay</div>
+                        <div>
+                          <label className="field-label">Descripción (opcional)</label>
+                          <input className="input" placeholder="Detalle visible en Stripe" value={payForm.description} onChange={(e) => setPayForm({ ...payForm, description: e.target.value })} />
+                        </div>
 
-                          <button type="submit" disabled={payLoading} className="btn btn-primary" style={{ height: 38, width: "100%" }}>
-                            {payLoading ? "Generando en Stripe…" : "Generar link de pago"}
-                          </button>
+                        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                          <button type="button" className="btn btn-ghost" onClick={() => setComposePay(false)}>Cancelar</button>
+                          <button type="submit" disabled={payLoading} className="btn btn-primary">{payLoading ? "Creando…" : "Crear link"}</button>
                         </div>
                       </form>
                     )}
 
-                    <div>
-                      <div className="section-title">Links activos ({paymentLinks.length})</div>
-                      <div className="card">
-                        {paymentLinks.length === 0 && <div className="empty">{t.emptyPayments}</div>}
-                        {paymentLinks.map((pl) => (
-                          <div key={pl.id} className="row-item" style={{ flexWrap: "wrap" }}>
+                    <div className="card">
+                      {paymentLinks.length === 0 && <div className="empty">{t.emptyPayments}</div>}
+                      {paymentLinks.map((pl) => (
+                        <div key={pl.id} className="row-item" style={{ flexWrap: "wrap" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                            <span className={`dot ${pl.is_active ? "dot-green" : "dot-gray"}`} />
                             <div>
-                              <div style={{ fontWeight: 500, textDecoration: pl.is_active ? "none" : "line-through", color: pl.is_active ? "#fff" : "#8e8e96" }}>{pl.title}</div>
-                              <div style={{ fontSize: 11, color: "#8e8e96" }}>${Number(pl.amount).toLocaleString()} {pl.currency} · {pl.billing_type === "subscription" ? `cada ${pl.billing_interval === "month" ? "mes" : pl.billing_interval === "year" ? "año" : "semana"}` : "pago único"}</div>
-                            </div>
-                            <div style={{ display: "flex", gap: 4 }}>
-                              <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(pl.url); notify("Link copiado"); }}><Copy size={12} /> Copiar</button>
-                              <a className="btn btn-sm" href={pl.url} target="_blank" rel="noreferrer"><ExternalLink size={12} /></a>
-                              <button className="btn btn-sm" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, pl.is_active ? "deactivate" : "activate"); loadAll(); }}>{pl.is_active ? "Pausar" : "Activar"}</button>
-                              <button className="btn btn-sm btn-ghost" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, "delete"); notify("Link eliminado"); loadAll(); }}><Trash2 size={13} color="#ff5a52" /></button>
+                              <div style={{ fontWeight: 500, color: pl.is_active ? "#fff" : "#8e8e96" }}>{pl.title}</div>
+                              <div style={{ fontSize: 11, color: "#8e8e96", fontVariantNumeric: "tabular-nums" }}>
+                                ${Number(pl.amount).toLocaleString()} {pl.currency} · {pl.billing_type === "subscription" ? `cada ${pl.billing_interval === "month" ? "mes" : pl.billing_interval === "year" ? "año" : "semana"}` : "pago único"}
+                              </div>
                             </div>
                           </div>
-                        ))}
-                      </div>
+                          <div style={{ display: "flex", gap: 4 }}>
+                            <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(pl.url); notify("Link copiado"); }}><Copy size={12} /> Copiar</button>
+                            <a className="btn btn-sm" href={pl.url} target="_blank" rel="noreferrer"><ExternalLink size={12} /></a>
+                            <button className="btn btn-sm" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, pl.is_active ? "deactivate" : "activate"); loadAll(); }}>{pl.is_active ? "Pausar" : "Activar"}</button>
+                            <button className="btn btn-sm btn-ghost" onClick={async () => { await toggleOrDeletePaymentLink(pl.id, pl.stripe_payment_link_id, "delete"); notify("Link eliminado"); loadAll(); }}><Trash2 size={13} color="#ff5a52" /></button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </>
                 )}
 
-                {/* ───── QUOTES / COTIZADOR ───── */}
-                {tab === "quotes" && (() => {
-                  const sub = quoteItems.reduce((s, it) => s + it.qty * it.price, 0);
-                  const iva = quoteTax ? sub * 0.16 : 0;
+                {/* ───── INVOICES / FACTURAS ───── */}
+                {tab === "invoices" && (() => {
+                  const sub = invItems.reduce((s, it) => s + (Number(it.qty) || 1) * (Number(it.price) || 0), 0);
+                  const iva = invTax ? sub * 0.16 : 0;
                   const total = sub + iva;
                   return (
                     <>
                       <div className="page-header">
-                        <div><h1 className="page-title">{t.quotes}</h1><p className="page-sub">Calcula propuestas rápidas y conviértelas en Nota o Link de Stripe</p></div>
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <button className="btn" onClick={saveQuoteAsNote}>Guardar en Notas</button>
-                          <button className="btn btn-primary" onClick={quoteToStripeLink}>Crear link de pago</button>
-                        </div>
+                        <div><h1 className="page-title">{t.invoices}</h1><p className="page-sub">{invoices.length} emitidas</p></div>
+                        <button className="btn btn-primary" onClick={() => setComposeInvoice(!composeInvoice)}><Plus size={14} /> {t.newInvoice}</button>
                       </div>
 
-                      <div className="card card-pad" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                        <div className="form-grid">
-                          <div>
-                            <label className="field-label">Cliente / Proyecto</label>
-                            <input className="input" placeholder="Ej. Landing page para Acme" value={quoteClient} onChange={(e) => setQuoteClient(e.target.value)} />
-                          </div>
-                          <div>
-                            <label className="field-label">Moneda</label>
-                            <div className="segmented" style={{ height: 34 }}>
-                              {(["MXN", "USD"] as const).map((c) => (
-                                <button key={c} type="button" className={quoteCurrency === c ? "active" : ""} onClick={() => setQuoteCurrency(c)}>{c}</button>
-                              ))}
+                      {composeInvoice && (
+                        <form onSubmit={createInvoice} className="pay-form">
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>Nueva factura</div>
+                          <div className="form-grid">
+                            <div>
+                              <label className="field-label">Cliente / Razón social</label>
+                              <input className="input" placeholder="Nombre o empresa" value={invClient} onChange={(e) => setInvClient(e.target.value)} />
+                            </div>
+                            <div>
+                              <label className="field-label">Correo (opcional)</label>
+                              <input className="input" type="email" placeholder="cliente@empresa.com" value={invEmail} onChange={(e) => setInvEmail(e.target.value)} />
+                            </div>
+                            <div>
+                              <label className="field-label">RFC / Tax ID (opcional)</label>
+                              <input className="input" placeholder="XAXX010101000" value={invTaxId} onChange={(e) => setInvTaxId(e.target.value)} />
+                            </div>
+                            <div>
+                              <label className="field-label">Fecha límite</label>
+                              <input className="input" type="date" value={invDue} onChange={(e) => setInvDue(e.target.value)} />
+                            </div>
+                            <div>
+                              <label className="field-label">Moneda</label>
+                              <select className="select" value={invCurrency} onChange={(e) => setInvCurrency(e.target.value as any)}>
+                                <option value="MXN">MXN</option><option value="USD">USD</option><option value="EUR">EUR</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="field-label">IVA (16%)</label>
+                              <button type="button" className={`btn ${invTax ? "btn-primary" : ""}`} style={{ width: "100%" }} onClick={() => setInvTax((x) => !x)}>
+                                {invTax ? "Incluir IVA 16%" : "Sin IVA"}
+                              </button>
                             </div>
                           </div>
-                          <div>
-                            <label className="field-label">IVA (16%)</label>
-                            <button type="button" className={`btn ${quoteTax ? "btn-primary" : ""}`} onClick={() => setQuoteTax((x) => !x)}>
-                              {quoteTax ? "Con IVA 16%" : "Sin IVA"}
-                            </button>
-                          </div>
-                        </div>
 
-                        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-                          {quoteItems.map((it, idx) => (
-                            <div key={it.id} style={{ display: "grid", gridTemplateColumns: "1fr 76px 120px 32px", gap: 8, alignItems: "center" }}>
-                              <input className="input" placeholder="Concepto" value={it.desc} onChange={(e) => setQuoteItems((p) => p.map((x, i) => i === idx ? { ...x, desc: e.target.value } : x))} />
-                              <input className="input" type="number" min={1} value={it.qty} onChange={(e) => setQuoteItems((p) => p.map((x, i) => i === idx ? { ...x, qty: Number(e.target.value) || 1 } : x))} />
-                              <input className="input" type="number" value={it.price} onChange={(e) => setQuoteItems((p) => p.map((x, i) => i === idx ? { ...x, price: Number(e.target.value) || 0 } : x))} />
-                              <button className="btn btn-ghost icon-btn" onClick={() => setQuoteItems((p) => p.filter((_, i) => i !== idx))}><Trash2 size={13} color="#ff5a52" /></button>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                            <label className="field-label" style={{ marginBottom: 0 }}>Conceptos</label>
+                            {invItems.map((it, idx) => (
+                              <div key={it.id} style={{ display: "grid", gridTemplateColumns: "1fr 68px 110px 30px", gap: 8, alignItems: "center" }}>
+                                <input className="input" placeholder="Descripción" value={it.desc} onChange={(e) => setInvItems((p) => p.map((x, i) => i === idx ? { ...x, desc: e.target.value } : x))} />
+                                <input className="input" type="number" min={1} value={it.qty} onChange={(e) => setInvItems((p) => p.map((x, i) => i === idx ? { ...x, qty: Number(e.target.value) || 1 } : x))} />
+                                <input className="input" type="number" step="0.01" placeholder="Precio" value={it.price || ""} onChange={(e) => setInvItems((p) => p.map((x, i) => i === idx ? { ...x, price: Number(e.target.value) || 0 } : x))} />
+                                <button type="button" className="btn btn-ghost icon-btn" onClick={() => setInvItems((p) => p.length > 1 ? p.filter((_, i) => i !== idx) : p)}><Trash2 size={13} color="#ff5a52" /></button>
+                              </div>
+                            ))}
+                            <div>
+                              <button type="button" className="btn btn-sm" onClick={() => setInvItems((p) => [...p, { id: crypto.randomUUID(), desc: "", qty: 1, price: 0 }])}>
+                                <Plus size={12} /> Agregar concepto
+                              </button>
                             </div>
-                          ))}
-                          <div>
-                            <button className="btn btn-sm" onClick={() => setQuoteItems((p) => [...p, { id: crypto.randomUUID(), desc: "", qty: 1, price: 0 }])}>
-                              <Plus size={12} /> Agregar concepto
-                            </button>
                           </div>
-                        </div>
 
-                        <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, fontVariantNumeric: "tabular-nums" }}>
-                          <div style={{ color: "#8e8e96" }}>Subtotal: ${sub.toLocaleString()} {quoteCurrency}</div>
-                          {quoteTax && <div style={{ color: "#8e8e96" }}>IVA (16%): ${iva.toLocaleString()} {quoteCurrency}</div>}
-                          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>Total: ${total.toLocaleString()} {quoteCurrency}</div>
-                        </div>
+                          <input className="input" placeholder="Notas o datos bancarios (opcional)" value={invNotes} onChange={(e) => setInvNotes(e.target.value)} />
+
+                          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                            <div style={{ fontVariantNumeric: "tabular-nums" }}>
+                              <span style={{ color: "#8e8e96", fontSize: 12 }}>Total: </span>
+                              <span style={{ fontSize: 18, fontWeight: 700 }}>${total.toLocaleString()} {invCurrency}</span>
+                              {invTax && <span style={{ color: "#8e8e96", fontSize: 11, marginLeft: 6 }}>(incluye IVA)</span>}
+                            </div>
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button type="button" className="btn btn-ghost" onClick={() => setComposeInvoice(false)}>Cancelar</button>
+                              <button type="submit" className="btn btn-primary">Guardar factura</button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+
+                      <div className="card">
+                        {invoices.length === 0 && <div className="empty">{t.emptyInvoices}</div>}
+                        {invoices.map((inv) => {
+                          const dotCls = inv.status === "Pagada" ? "dot-green" : inv.status === "Vencida" ? "dot-red" : inv.status === "Enviada" ? "dot-amber" : "dot-gray";
+                          return (
+                            <div key={inv.id} className="row-item" style={{ flexWrap: "wrap" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                                <span className={`dot ${dotCls}`} />
+                                <div>
+                                  <div style={{ fontWeight: 500 }}>{inv.invoice_number} · {inv.client_name}</div>
+                                  <div style={{ fontSize: 11, color: "#8e8e96", fontVariantNumeric: "tabular-nums" }}>
+                                    ${Number(inv.total || 0).toLocaleString()} {inv.currency}{inv.due_date ? ` · Vence ${inv.due_date}` : ""}
+                                  </div>
+                                </div>
+                              </div>
+                              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                                <select className="select" style={{ width: 108, height: 27, fontSize: 12 }} value={inv.status} onChange={(e) => updateInvoiceStatus(inv.id, e.target.value)}>
+                                  <option value="Borrador">Borrador</option>
+                                  <option value="Enviada">Enviada</option>
+                                  <option value="Pagada">Pagada</option>
+                                  <option value="Vencida">Vencida</option>
+                                </select>
+                                <button className="btn btn-sm" onClick={() => printInvoice(inv)} title="Imprimir / PDF"><Printer size={12} /> PDF</button>
+                                <button className="btn btn-sm" onClick={() => invoiceToStripeLink(inv)}>Cobrar</button>
+                                <button className="btn btn-sm btn-ghost" onClick={() => deleteInvoice(inv.id)}><Trash2 size={13} color="#ff5a52" /></button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </>
                   );
@@ -1181,10 +1251,11 @@ export function App() {
                       <div className="section-title">Notificaciones</div>
                       <div className="card card-pad" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                         <div><div style={{ fontWeight: 500 }}>Recordatorios de reuniones</div><div style={{ color: "#8e8e96", fontSize: 12, marginTop: 2 }}>Notificación nativa en Mac y iPhone</div></div>
-                        <div style={{ display: "flex", gap: 8 }}>
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                           <select className="select" style={{ width: 128 }} value={reminderMinutes} onChange={(e) => toggleReminders(remindersEnabled, Number(e.target.value))}>
                             <option value={15}>15 min antes</option><option value={30}>30 min antes</option><option value={60}>1 hora antes</option>
                           </select>
+                          <button className="btn" onClick={() => { sendTestNativeNotification(); notify("Notificación de prueba en 2s"); }}>Probar</button>
                           <button className={`btn ${remindersEnabled ? "btn-primary" : ""}`} onClick={() => toggleReminders(!remindersEnabled)}>{remindersEnabled ? "Activados" : "Desactivados"}</button>
                         </div>
                       </div>

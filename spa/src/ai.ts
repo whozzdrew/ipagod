@@ -103,7 +103,7 @@ export async function sendAssistantMessage(
   const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const timeLocal = now.toTimeString().slice(0, 5);
 
-  const systemPrompt = `Eres el Asistente Personal de ${ctx.agencyName} dentro de Atelier Agency OS.
+  const systemPrompt = `Eres el Asistente Personal de ${ctx.agencyName} dentro de Folio.
 Fecha local actual: ${todayLocal} (${now.toLocaleDateString("es-MX", { weekday: "long" })}), hora local: ${timeLocal}.
 
 Datos actuales del workspace:

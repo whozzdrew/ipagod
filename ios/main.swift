@@ -61,13 +61,29 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
 final class NotificationBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
+        let action = body["action"] as? String ?? "sync"
+        let center = UNUserNotificationCenter.current()
+
+        if action == "test" {
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                guard granted else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "Folio"
+                content.body = "Notificaciones activas en tu iPhone."
+                content.sound = .default
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
+                let req = UNNotificationRequest(identifier: "folio_test_\(Date().timeIntervalSince1970)", content: content, trigger: trigger)
+                center.add(req)
+            }
+            return
+        }
+
         let enabled = body["enabled"] as? Bool ?? false
         let minutesBefore = body["minutesBefore"] as? Int ?? 15
         let meetings = body["meetings"] as? [[String: Any]] ?? []
 
-        let center = UNUserNotificationCenter.current()
         center.getPendingNotificationRequests { requests in
-            let ids = requests.map(\.identifier).filter { $0.hasPrefix("atelier_meeting_") }
+            let ids = requests.map(\.identifier).filter { $0.hasPrefix("atelier_meeting_") || $0.hasPrefix("folio_meeting_") }
             center.removePendingNotificationRequests(withIdentifiers: ids)
 
             guard enabled else { return }
@@ -86,15 +102,15 @@ final class NotificationBridge: NSObject, WKScriptMessageHandler {
 
                     let fireDate = startDate.addingTimeInterval(TimeInterval(-minutesBefore * 60))
                     let interval = fireDate.timeIntervalSinceNow
-                    if interval <= 5 { continue }
+                    if interval <= 3 { continue }
 
                     let content = UNMutableNotificationContent()
-                    content.title = "Recordatorio de Reunión"
+                    content.title = "Folio · Recordatorio"
                     content.body = "\(title) empieza en \(minutesBefore) min"
                     content.sound = .default
 
                     let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
-                    let req = UNNotificationRequest(identifier: "atelier_meeting_\(id)", content: content, trigger: trigger)
+                    let req = UNNotificationRequest(identifier: "folio_meeting_\(id)", content: content, trigger: trigger)
                     center.add(req)
                 }
             }
@@ -189,7 +205,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         let win = UIWindow(frame: UIScreen.main.bounds)
         win.overrideUserInterfaceStyle = .dark
         win.rootViewController = ViewController()
@@ -199,6 +217,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
+        completionHandler([.banner, .sound, .list])
     }
 }
