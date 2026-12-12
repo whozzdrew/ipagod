@@ -188,12 +188,21 @@ export function App() {
   const notify = useCallback((msg: string) => { setToastMsg(msg); setTimeout(() => setToastMsg(""), 2600); }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem("atelier_user_v2");
-    if (saved) { try { setUser(JSON.parse(saved)); } catch { localStorage.removeItem("atelier_user_v2"); } }
-    supabase.from("users").select("id").limit(1).then(({ data }) => {
-      if (!data || data.length === 0) setAuthMode("register");
+    const mapUser = (u: any): UserProfile => ({
+      id: u.id,
+      email: u.email || "",
+      name: u.user_metadata?.name || (u.email ? u.email.split("@")[0] : "Owner"),
+      role: "Owner",
+    });
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setUser(session?.user ? mapUser(session.user) : null);
       setAuthReady(true);
     });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ? mapUser(session.user) : null);
+      setAuthReady(true);
+    });
+    return () => subscription.unsubscribe();
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -231,25 +240,34 @@ export function App() {
     e.preventDefault(); setAuthErr(""); setAuthLoading(true);
     try {
       const cleanEmail = authEmail.trim().toLowerCase();
-      const passHash = await sha256(authPass);
       if (authMode === "register") {
-        const { data: exists } = await supabase.from("users").select("id").eq("email", cleanEmail).maybeSingle();
-        if (exists) { setAuthErr("Ya existe una cuenta con ese correo."); return; }
-        const { data: created, error } = await supabase.from("users")
-          .insert({ email: cleanEmail, password_hash: passHash, name: authName.trim() || "Owner", role: "Owner" })
-          .select("id, name, email, role").single();
-        if (error || !created) { setAuthErr(error?.message || "No se pudo crear la cuenta."); return; }
-        localStorage.setItem("atelier_user_v2", JSON.stringify(created)); setUser(created);
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password: authPass,
+          options: { data: { name: authName.trim() || "Owner" } },
+        });
+        if (error) { setAuthErr(error.message); return; }
+        if (!data.session) {
+          setAuthErr("Cuenta creada. Si Supabase pide confirmación, revisa tu correo e inicia sesión.");
+          setAuthMode("login");
+          return;
+        }
       } else {
-        const { data: found } = await supabase.from("users").select("id, name, email, role, password_hash").eq("email", cleanEmail).maybeSingle();
-        if (!found || found.password_hash !== passHash) { setAuthErr("Correo o contraseña incorrectos."); return; }
-        const profile = { id: found.id, name: found.name, email: found.email, role: found.role };
-        localStorage.setItem("atelier_user_v2", JSON.stringify(profile)); setUser(profile);
+        const { error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password: authPass,
+        });
+        if (error) { setAuthErr("Correo o contraseña incorrectos."); return; }
       }
     } finally { setAuthLoading(false); }
   }
 
-  function logout() { localStorage.removeItem("atelier_user_v2"); setUser(null); setAuthPass(""); }
+  async function logout() {
+    await supabase.auth.signOut();
+    localStorage.removeItem("atelier_user_v2");
+    setUser(null);
+    setAuthPass("");
+  }
 
   // ── Leads
   async function createLead(e: React.FormEvent) {

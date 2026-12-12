@@ -5,7 +5,11 @@ export const SUPABASE_KEY =
   "sb_publishable_TdGksS_aZ2p4lBvP5va24Q_VBrfGZmT";
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { persistSession: false },
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    storageKey: "folio_auth_session",
+  },
 });
 
 export const LEAD_STAGES = [
